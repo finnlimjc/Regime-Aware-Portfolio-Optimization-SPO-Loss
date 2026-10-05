@@ -55,6 +55,26 @@ def month_start_open(daily:pd.DataFrame) -> pd.DataFrame:
     opens = daily["Open"].resample("MS").first()
     return opens
 
+def align_to_prices(fred_md_panel:pd.DataFrame, prices:pd.DataFrame) -> pd.DataFrame:
+    """
+    Align a FRED-MD panel to the price month-ends so each row only uses data released by that date.
+    A row labelled 1 Aug covers July and is released in mid-Aug, so the Jul month-end close can only use the row labelled 1 Jul (June data).
+    Shifting the label by one month-end (1 Jul -> 31 Jul) puts each release on the first price date that can use it.
+    
+    Inputs:
+    - fred_md_panel: FRED-MD panel indexed by first-of-month labels.
+    - prices: month-end prices whose index defines the dates to keep.
+    
+    Outputs:
+    - Panel indexed by month-end, restricted to dates present in both panel and prices so no NaN rows are introduced.
+    """
+    aligned = fred_md_panel.copy()
+    aligned.index = aligned.index + pd.offsets.MonthEnd(1) # 2025-08-01 -> 2025-08-31
+    shared_dates = aligned.index.intersection(prices.index)
+    aligned = aligned.loc[shared_dates]
+    
+    return aligned
+
 def standardize(window:pd.DataFrame) -> pd.DataFrame:
     """
     Demean and scale each column using the statistics of the window only.
@@ -66,7 +86,7 @@ def standardize(window:pd.DataFrame) -> pd.DataFrame:
     - Standardized window with the same index and columns.
     """
     mean = window.mean()
-    std = window.std(ddof=0).replace(0.0, np.nan) #constant columns would divide by zero
+    std = window.std(ddof=1).replace(0.0, np.nan) #constant columns would divide by zero
     standardized = (window - mean) / std
     
     return standardized
