@@ -75,6 +75,24 @@ def align_to_prices(fred_md_panel:pd.DataFrame, prices:pd.DataFrame) -> pd.DataF
     
     return aligned
 
+def complete_rows(panel:pd.DataFrame) -> pd.DataFrame:
+    """
+    Drop the rows before the first row where every column is non-NA, while later NaNs are kept.
+    
+    Inputs:
+    - panel: A dataframe sorted and indexed by date in ascending order.
+    
+    Outputs:
+    - Panel starting at the first fully non-NA row.
+    """
+    all_present = panel.notna().all(axis=1)
+    first_complete = all_present.idxmax() #first True
+    if not all_present.any():
+        raise ValueError("No row has all columns non-NA")
+    trimmed = panel.loc[first_complete:]
+    
+    return trimmed
+
 def standardize(window:pd.DataFrame) -> pd.DataFrame:
     """
     Demean and scale each column using the statistics of the window only.
