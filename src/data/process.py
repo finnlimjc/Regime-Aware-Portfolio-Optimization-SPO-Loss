@@ -1,14 +1,6 @@
 import pandas as pd
 
-# Remove Group 6 Variables (interest rates and exchange rates) to replicate the TAA paper
-# Source: https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/fred-md_appendix0324.zip?sc_lang=en&hash=C8B84CF979313F21D9034FE68134E8EF
-INTEREST_EXCHANGE_RATE_VARIABLES = [
-    'FEDFUNDS', 'CP3Mx', 'TB3MS', 'TB6MS', 'GS1',
-    'GS5', 'GS10', 'AAA', 'BAA', 'COMPAPFFx',
-    'TB3SMFFM', 'TB6SMFFM', 'T1YFFM', 'T5YFFM', 'T10YFFM',
-    'AAAFFM', 'BAAFFM', 'TWEXAFEGSMTHx', 'EXSZUSx', 'EXJPUSx',
-    'EXUSUKx', 'EXCAUSx'
-]
+from src.data.fred_md_groups import INTEREST_EXCHANGE_RATE_VARIABLES
 
 def load_fred_md(path:str) -> tuple[pd.DataFrame, pd.Series]:
     """

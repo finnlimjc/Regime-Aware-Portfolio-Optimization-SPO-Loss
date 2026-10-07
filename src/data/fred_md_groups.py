@@ -1,0 +1,63 @@
+# FRED-MD variable groups, using the column names from the FRED-MD appendix
+# Source: https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/fred-md_appendix0324.zip?sc_lang=en&hash=C8B84CF979313F21D9034FE68134E8EF
+
+# Group 1: Output and income
+OUTPUT_INCOME_VARIABLES = [
+    'RPI', 'W875RX1', 'INDPRO', 'IPFPNSS', 'IPFINAL',
+    'IPCONGD', 'IPDCONGD', 'IPNCONGD', 'IPBUSEQ', 'IPMAT',
+    'IPDMAT', 'IPNMAT', 'IPMANSICS', 'IPB51222S', 'IPFUELS',
+    'CUMFNS'
+]
+
+# Group 2: Labor market
+LABOR_MARKET_VARIABLES = [
+    'HWI', 'HWIURATIO', 'CLF16OV', 'CE16OV', 'UNRATE',
+    'UEMPMEAN', 'UEMPLT5', 'UEMP5TO14', 'UEMP15OV', 'UEMP15T26',
+    'UEMP27OV', 'CLAIMSx', 'PAYEMS', 'USGOOD', 'CES1021000001',
+    'USCONS', 'MANEMP', 'DMANEMP', 'NDMANEMP', 'SRVPRD',
+    'USTPU', 'USWTRADE', 'USTRADE', 'USFIRE', 'USGOVT',
+    'CES0600000007', 'AWOTMAN', 'AWHMAN', 'CES0600000008', 'CES2000000008',
+    'CES3000000008'
+]
+
+# Group 3: Housing
+HOUSING_VARIABLES = [
+    'HOUST', 'HOUSTNE', 'HOUSTMW', 'HOUSTS', 'HOUSTW',
+    'PERMIT', 'PERMITNE', 'PERMITMW', 'PERMITS', 'PERMITW'
+]
+
+# Group 4: Consumption, orders, and inventories
+CONSUMPTION_ORDERS_INVENTORIES_VARIABLES = [
+    'DPCERA3M086SBEA', 'CMRMTSPLx', 'RETAILx', 'ACOGNO', 'AMDMNOx',
+    'ANDENOx', 'AMDMUOx', 'BUSINVx', 'ISRATIOx', 'UMCSENTx'
+]
+
+# Group 5: Money and credit
+MONEY_CREDIT_VARIABLES = [
+    'M1SL', 'M2SL', 'M2REAL', 'BOGMBASE', 'TOTRESNS',
+    'NONBORRES', 'BUSLOANS', 'REALLN', 'NONREVSL', 'CONSPI',
+    'DTCOLNVHFNM', 'DTCTHFNM', 'INVEST'
+]
+
+# Group 6: Interest and exchange rates
+# Removed to replicate the TAA paper
+INTEREST_EXCHANGE_RATE_VARIABLES = [
+    'FEDFUNDS', 'CP3Mx', 'TB3MS', 'TB6MS', 'GS1',
+    'GS5', 'GS10', 'AAA', 'BAA', 'COMPAPFFx',
+    'TB3SMFFM', 'TB6SMFFM', 'T1YFFM', 'T5YFFM', 'T10YFFM',
+    'AAAFFM', 'BAAFFM', 'TWEXAFEGSMTHx', 'EXSZUSx', 'EXJPUSx',
+    'EXUSUKx', 'EXCAUSx'
+]
+
+# Group 7: Prices
+PRICES_VARIABLES = [
+    'WPSFD49207', 'WPSFD49502', 'WPSID61', 'WPSID62', 'OILPRICEx',
+    'PPICMM', 'CPIAUCSL', 'CPIAPPSL', 'CPITRNSL', 'CPIMEDSL',
+    'CUSR0000SAC', 'CUSR0000SAD', 'CUSR0000SAS', 'CPIULFSL', 'CUSR0000SA0L2',
+    'CUSR0000SA0L5', 'PCEPI', 'DDURRG3M086SBEA', 'DNDGRG3M086SBEA', 'DSERRG3M086SBEA'
+]
+
+# Group 8: Stock market
+STOCK_MARKET_VARIABLES = [
+    'S&P 500', 'S&P div yield', 'S&P PE ratio', 'VIXCLSx'
+]
