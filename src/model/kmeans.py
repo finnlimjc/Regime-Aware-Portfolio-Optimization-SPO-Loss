@@ -443,7 +443,7 @@ class RollingKMeans(BaseKMeans):
     
     @property
     def next_probabilities(self) -> pd.DataFrame:
-        """Regime probabilities for the month after each window end date (eq 7)."""
+        """Regime probabilities for the month after each window end date."""
         self._check_fitted()
         return self._next_probabilities
     
