@@ -224,3 +224,25 @@ class RollingPCA(BasePCA):
         plt.tight_layout()
         
         return fig
+    
+    def plot_explained_variance(self) -> plt.Figure:
+        """
+        Plot the total variance explained by all retained components at each window end date.
+        """
+        self._check_fitted()
+        fitted = self._explained_variance[self._n_retained > 0] #dates before the first full window have no fit
+        total = fitted.sum(axis=1) #NaN where a component was not retained, which sum skips
+        
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.plot(total.index, total.to_numpy())
+        if self.threshold is not None:
+            ax.axhline(self.threshold, color="red", linestyle="--", label=f"Threshold ({self.threshold:.0%})")
+            ax.legend()
+        
+        ax.set_xlabel("Window end date")
+        ax.set_ylabel("Cumulative explained variance")
+        ax.set_title(f"Explained variance over time ({self.window_type} window)")
+        ax.set_ylim(0.0, 1.05)
+        plt.tight_layout()
+        
+        return fig
