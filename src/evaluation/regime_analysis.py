@@ -2,6 +2,7 @@ import os
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 
 from src.data.fred_md_groups import *
 from src.model.pca import StaticPCA
@@ -37,6 +38,12 @@ def _present_groups(groups:dict, data:pd.DataFrame) -> dict:
         if present:
             present_groups[group] = present
     return present_groups
+
+def _fitted_labels(indices:pd.DataFrame, labels:pd.Series) -> pd.Series:
+    """Regime labels restricted to the months present in indices, excluding months with no fit (-1)."""
+    shared_dates = labels.index.intersection(indices.index)
+    fitted_labels = labels.loc[shared_dates]
+    return fitted_labels[fitted_labels >= 0] # Exclude months with no fit
 
 def group_indices(data:pd.DataFrame, groups:dict=FRED_MD_GROUPS, anchors:dict=GROUP_ANCHORS, save_path:str|None=None) -> pd.DataFrame:
     """
@@ -87,9 +94,7 @@ def regime_averages(indices:pd.DataFrame, labels:pd.Series) -> pd.DataFrame:
     Outputs:
     - Frame with one row per regime ("Regime k") and one column per group index.
     """
-    shared_dates = labels.index.intersection(indices.index)
-    fitted_labels = labels.loc[shared_dates]
-    fitted_labels = fitted_labels[fitted_labels >= 0] # Exclude months with no fit
+    fitted_labels = _fitted_labels(indices, labels)
     
     # Average the PC1 (common factor for each group) score within each regime
     eligible_dates = fitted_labels.index
@@ -127,6 +132,91 @@ def plot_regime_heatmap(averages:pd.DataFrame) -> plt.Figure:
     ax.set_yticklabels(averages.columns)
     ax.set_title("Average Group Index by Regime")
     fig.colorbar(image, ax=ax)
+    plt.tight_layout()
+    
+    return fig
+
+def plot_regime_overlay(prices:pd.Series, labels:pd.Series) -> plt.Figure:
+    """
+    Plot a price series with each regime shaded in the background.
+    
+    Inputs:
+    - prices: price series indexed by date, e.g. the SPY close.
+    - labels: regime of each month, e.g. RollingKMeans.labels. -1 (no fit) is left unshaded, 0 is the outlier regime.
+    
+    Outputs:
+    - Figure with the price and a coloured band per regime.
+    """
+    dates = prices.index
+    n_bars = len(dates)
+    daily_labels = labels.reindex(dates, method="ffill").fillna(-1).astype("int64") # Each monthly label holds until the next one
+    regimes = daily_labels.to_numpy()
+    
+    # Contiguous runs of the same regime; each run ends where the next begins so no gaps appear
+    run_starts = np.concatenate(([0], np.flatnonzero(regimes[1:] != regimes[:-1]) + 1))
+    run_ends = np.append(run_starts[1:], n_bars - 1)
+    
+    palette = plt.get_cmap("tab10")
+    
+    fig, ax = plt.subplots(figsize=(12, 6))
+    ax.plot(dates, prices.to_numpy(), color="black", linewidth=1.0)
+    for start_bar, end_bar in zip(run_starts, run_ends):
+        regime = regimes[start_bar]
+        if regime < 0:
+            continue
+        color = "grey" if regime == 0 else palette(regime - 1)
+        ax.axvspan(dates[start_bar], dates[end_bar], color=color, alpha=0.3, linewidth=0)
+    
+    shown_regimes = np.unique(regimes[regimes >= 0])
+    legend_handles = []
+    for regime in shown_regimes:
+        color = "grey" if regime == 0 else palette(regime - 1)
+        name = "Outlier" if regime == 0 else f"Regime {regime}"
+        legend_handles.append(Patch(facecolor=color, alpha=0.3, label=name))
+    
+    ax.set_ylabel(prices.name if prices.name else "Price")
+    ax.set_title("Price with Regime Overlay")
+    ax.legend(handles=legend_handles, loc="upper left")
+    plt.tight_layout()
+    
+    return fig
+
+def plot_regime_boxplots(indices:pd.DataFrame, labels:pd.Series, n_cols:int=2, exclude_outlier:bool=False) -> plt.Figure:
+    """
+    Plot the distribution of each group economic index within each regime as box plots, one panel per index.
+    Each regime is labelled with its number of months, so thin regimes can be read with caution.
+    
+    Inputs:
+    - indices: group indices from group_indices.
+    - labels: regime of each month, e.g. RollingKMeans.labels (-1 where no fit is available, which is excluded).
+    - n_cols: number of panel columns in the grid.
+    - exclude_outlier: whether to drop Regime 0 (the outlier regime) from the plot.
+    
+    Outputs:
+    - Figure with one box plot panel per group index and regimes on the x axis. The dashed line marks the full-sample mean of 0.
+    """
+    fitted_labels = _fitted_labels(indices, labels)
+    if exclude_outlier:
+        fitted_labels = fitted_labels[fitted_labels != 0]
+    regimes = np.sort(fitted_labels.unique())
+    sizes = fitted_labels.value_counts()
+    tick_labels = [f"Regime {regime} (n={sizes[regime]})" for regime in regimes]
+    
+    n_indices = indices.shape[1]
+    n_rows = int(np.ceil(n_indices / n_cols))
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(6 * n_cols, 3.5 * n_rows), squeeze=False)
+    flat_axes = axes.ravel()
+    for index_idx, column in enumerate(indices.columns):
+        ax = flat_axes[index_idx]
+        values = indices.loc[fitted_labels.index, column]
+        by_regime = [values[fitted_labels == regime].to_numpy() for regime in regimes]
+        ax.boxplot(by_regime)
+        ax.axhline(0.0, color="grey", linestyle="--", linewidth=0.8)
+        ax.set_xticklabels(tick_labels, rotation=30, ha="right")
+        ax.set_title(column)
+    
+    for ax in flat_axes[n_indices:]:
+        ax.set_visible(False)
     plt.tight_layout()
     
     return fig
