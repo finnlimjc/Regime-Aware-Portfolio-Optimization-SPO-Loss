@@ -59,3 +59,24 @@ def clean_fred_md(raw_path:str, remove_group_six:bool=True,data_path:str=None, t
         tcodes.to_pickle(tcode_path)
     
     return data
+
+def load_fama_french(path:str) -> pd.DataFrame:
+    """
+    Load the monthly Fama-French five-factor csv into a month-end indexed frame of decimal returns.
+    Each row covers a calendar month, so YYYYMM 202608 is labelled 2026-08-31. The label is the end of the observation period, not the release date.
+    
+    Source: Kenneth R. French Data Library, Fama/French 5 Factors (2x3).
+    https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html
+    
+    Inputs:
+    - path: processed csv with a YYYYMM date column and factor returns in percent.
+    
+    Outputs:
+    - Month-end indexed frame of float64 decimal returns (market_risk_premium, smb, hml, rmw, cma, rf).
+    """
+    raw = pd.read_csv(path, encoding="utf-8-sig", dtype={"date": "string"}) #file starts with a BOM
+    dates = pd.to_datetime(raw["date"], format="%Y%m") + pd.offsets.MonthEnd(0) # 2026-08-01 -> 2026-08-31
+    factors = raw.drop(columns="date").astype("float64") / 100.0
+    factors.index = pd.DatetimeIndex(dates, name="date")
+    
+    return factors.sort_index()

@@ -108,3 +108,26 @@ def standardize(window:pd.DataFrame) -> pd.DataFrame:
     standardized = (window - mean) / std
     
     return standardized
+
+def align_to_release(panel:pd.DataFrame, release_lag:int=1) -> pd.DataFrame:
+    """
+    Re-index a month-end panel from its observation month to the first month-end close at which it is published.
+    The Fama-French row for September is not out by mid-Oct, so with release_lag=1 it is first usable at the 31 Oct close.
+    Rows that move together (e.g. factors and the ETF returns of the same month) stay paired, and .loc[:t] only returns data known at t.
+    
+    Inputs:
+    - panel: frame indexed by observation month-end.
+    - release_lag: number of month-ends between the end of the observation month and the first close that can use it.
+    
+    Outputs:
+    - Panel with the same rows and columns, indexed by release month-end.
+    """
+    if release_lag < 0:
+        raise ValueError(f"release_lag must be non-negative, got {release_lag}")
+    if not panel.index.is_month_end.all():
+        raise ValueError("panel must be indexed by month-end dates")
+    
+    released = panel.copy()
+    released.index = released.index + pd.offsets.MonthEnd(release_lag) # 2026-08-31 -> 2026-10-31 for release_lag=2
+    
+    return released
