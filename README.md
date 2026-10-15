@@ -69,8 +69,8 @@ The notebooks call `os.chdir('..')` in their first cell so that `src.*` imports 
 
 | Module | Component | Purpose |
 |---|---|---|
-| `src/model/pca.py` | `StaticPCA` | PCA fitted once on the full sample. Descriptive only, as it is not point-in-time. |
-| `src/model/pca.py` | `RollingPCA` | Standardizes and fits PCA on each expanding/sliding window, keeping the score of the window's last row. Keeps either a fixed `n_components` or enough components to reach a variance `threshold`. |
+| `src/model/pca.py` | `StaticPCA` | PCA fitted once on the full sample with `fit`. Descriptive only, as it is not point-in-time. Exposes `loadings`, `explained_variance` and `plot_cumulative_variance`. |
+| `src/model/pca.py` | `RollingPCA` | Keeps either a fixed `n_components` or enough components to reach a variance `threshold`. `backtest` standardizes and fits PCA on every expanding/sliding window, storing the window's last-row score (`processed_data`), `explained_variance` and `n_retained` at each window end date. `fit` fits only the latest window, as it would be run live. After either call, `fitted_data` holds the scores of every row in the last window, and `transform` projects new rows using that window's scaler and components. |
 | `src/model/kmeans.py` | `RollingKMeans` | Two-step k-means on each window. Exposes `labels`, `probabilities`, `next_probabilities`, `transition_matrices`, centroid norms and plotting helpers. |
 | `src/evaluation/regime_analysis.py` | `group_indices`, `regime_averages`, `plot_regime_*` | Gives each regime an economic interpretation by using the PC1 index of each FRED-MD variable group, signed so that an anchor series (e.g. `INDPRO`, `PAYEMS`) loads positively. |
 
