@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans
 
+from src.model.pca import StaticPCA
 from src.model.time_splits import expanding_window, sliding_window
 
 def _unit_rows(values:np.ndarray) -> np.ndarray:
@@ -319,9 +320,13 @@ class RollingKMeans(BaseKMeans):
     """
     Point-in-time two-step k-means over expanding or sliding windows of already processed data (e.g. PCA scores).
     The data is clustered as given: no standardization or dimensionality reduction is applied.
+    
     Regime ids 1..n_regimes are carried across windows by matching the labels of the months consecutive windows share,
     so ids keep their meaning even though each window is clustered from scratch.
-    The last month's label, regime probabilities, next-month probabilities, the window's transition matrix and centroid norms are stored at each window end date.
+    
+    backtest clusters every window and stores the last month's label, regime probabilities, next-month probabilities, the window's transition matrix and centroid norms at each window end date.
+    
+    fit clusters only the latest window, as done live at a single point in time, and keeps the labels of every month in that window.
     
     Inputs:
     - window_type: "expanding" (all history up to each date) or "sliding" (the last window_size rows).
@@ -342,6 +347,7 @@ class RollingKMeans(BaseKMeans):
         self._l2_centroid_norms = None
         self._spherical_centroid_norms = None
         self._label_agreement = None
+        self._window_labels = None
     
     def _check_inputs(self) -> None:
         super()._check_inputs()
@@ -349,6 +355,25 @@ class RollingKMeans(BaseKMeans):
             raise ValueError("window_type must be 'expanding' or 'sliding'")
         if self.window_size <= 0:
             raise ValueError("window_size must be a positive integer")
+    
+    def _check_backtested(self) -> None:
+        if self._label_agreement is None:
+            raise RuntimeError("Call backtest before accessing per-window results")
+    
+    def _last_window(self, n_dates:int) -> np.ndarray:
+        """Row positions of the last window of a panel with n_dates rows."""
+        if n_dates < self.window_size:
+            raise ValueError(f"data has {n_dates} rows, fewer than window_size={self.window_size}")
+        
+        positions = np.arange(n_dates)
+        if self.window_type == "sliding":
+            return positions[-self.window_size:]
+        
+        return positions
+    
+    def _window_values(self, data:pd.DataFrame, window_rows:np.ndarray) -> np.ndarray:
+        """Rows of the window to cluster, shape (n_months, n_features). Subclasses override this to transform each window before clustering."""
+        return data.iloc[window_rows].to_numpy(dtype=np.float64)
     
     def _carry_regime_ids(self, previous_labels:np.ndarray, is_outlier:np.ndarray, spherical_labels:np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -374,7 +399,73 @@ class RollingKMeans(BaseKMeans):
         
         return mapping, window_labels
     
+    def _fit_window(self, values:np.ndarray, previous_labels:np.ndarray) -> tuple[KMeans, int, KMeans, np.ndarray, np.ndarray]:
+        """
+        Two-step clustering of one window, with regime ids carried over from the previous window.
+        
+        Inputs:
+        - values: rows of the window, shape (n_months, n_features).
+        - previous_labels: previous window's matched labels at this window's rows (-1 for rows the previous window did not cover, 0 for outliers).
+        
+        Outputs:
+        - l2_kmeans: model from the fitted outlier step
+        - outlier_cluster: the index of the outlier cluster.
+        - spherical_kmeans: fitted regime step.
+        - mapping: regime id 1..r of each raw spherical cluster.
+        - window_labels: regime of each row of the window (0 for outliers).
+        """
+        l2_kmeans, outlier_cluster = self._fit_outlier_step(values)
+        is_outlier = l2_kmeans.labels_ == outlier_cluster
+        spherical_kmeans = self._fit_regime_step(values[~is_outlier])
+        mapping, window_labels = self._carry_regime_ids(previous_labels, is_outlier, spherical_kmeans.labels_)
+        
+        return l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_labels
+    
     def fit(self, data:pd.DataFrame) -> "RollingKMeans":
+        """
+        Fit the two-step k-means on the latest window of the data only, as done live at a single point in time.
+        Regime ids are carried over from the previous fit or backtest, so repeated fits on growing data keep the same ids as backtest.
+        
+        Inputs:
+        - data: processed panel indexed by date (e.g. PCA scores), clustered as given. Expanding windows use every row, sliding windows the last window_size rows.
+        Must contain no NaN values unless na_handling is "drop", which removes the NaN columns.
+        
+        Outputs:
+        - self, with labels and window_labels (regime of every month in the window), and probabilities, next_probabilities and transition_matrices of the last month populated.
+        """
+        data = self._check_data(data)
+        window_rows = self._last_window(len(data))
+        dates = data.index[window_rows]
+        values = self._window_values(data, window_rows)
+        n_states = self.n_regimes + 1
+        
+        # Two-step clustering of the window, with regime ids carried over from the previous fit
+        if self._window_labels is None:
+            previous_labels = np.full(len(dates), -1, dtype=np.int64) # Initialize to ensure no overlap (_match_labels will use fallback)
+        else:
+            previous_labels = self._window_labels.reindex(dates, fill_value=-1).to_numpy(dtype=np.int64) # align position for _match-labels()
+        l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_labels = self._fit_window(values, previous_labels)
+        
+        # Regime probabilities of the last month, now and next month
+        transition = _transition_matrix(window_labels, n_states)
+        probabilities = self._month_probabilities(l2_kmeans, outlier_cluster, spherical_kmeans, mapping, values[-1])
+        next_probabilities = _forecast_probabilities(probabilities, transition)
+        
+        # Only the latest fit is kept; per-window results belong to backtest
+        regime_names = [f"Regime {regime}" for regime in range(n_states)]
+        last_date = dates[-1:]
+        self._window_labels = pd.Series(window_labels, index=dates, name="regime", dtype="int64")
+        self._labels = self._window_labels
+        self._probabilities = pd.DataFrame(probabilities[None, :], index=last_date, columns=regime_names, dtype="float64")
+        self._next_probabilities = pd.DataFrame(next_probabilities[None, :], index=last_date, columns=regime_names, dtype="float64")
+        self._transition_matrices = transition[None, :, :]
+        self._l2_centroid_norms = None
+        self._spherical_centroid_norms = None
+        self._label_agreement = None
+        
+        return self
+    
+    def backtest(self, data:pd.DataFrame) -> "RollingKMeans":
         """
         Fit the two-step k-means on every window of the data.
         
@@ -382,7 +473,8 @@ class RollingKMeans(BaseKMeans):
         - data: processed panel indexed by date (e.g. PCA scores), clustered as given. Must contain no NaN values unless na_handling is "drop", which removes the NaN columns.
         
         Outputs:
-        - self, with labels, probabilities, next_probabilities, transition_matrices, l2_centroid_norms, spherical_centroid_norms and label_agreement populated.
+        - self, with labels, probabilities, next_probabilities, transition_matrices, l2_centroid_norms, spherical_centroid_norms and label_agreement populated,
+        and window_labels set to the labels of the last window.
         """
         data = self._check_data(data)
         
@@ -399,28 +491,22 @@ class RollingKMeans(BaseKMeans):
         label_agreement = np.full(n_dates, np.nan, dtype=np.float64)
         matched_labels = np.full(n_dates, -1, dtype=np.int64) #previous window's matched labels by row position
         
-        values = data.to_numpy(dtype=np.float64)
         split_window = expanding_window if self.window_type == "expanding" else sliding_window
         positions = np.arange(n_dates)
         for window_rows in split_window(positions, self.window_size):
             row = window_rows[-1]
+            window_values = self._window_values(data, window_rows)
             
-            # Two-step clustering of the window
-            l2_kmeans, outlier_cluster = self._fit_outlier_step(values[window_rows])
-            is_outlier = l2_kmeans.labels_ == outlier_cluster
-            typical_rows = window_rows[~is_outlier]
-            spherical_kmeans = self._fit_regime_step(values[typical_rows])
-            
-            # Carry regime ids over from the previous window
+            # Two-step clustering of the window, with regime ids carried over from the previous window
             previous_labels = matched_labels[window_rows]
-            mapping, window_labels = self._carry_regime_ids(previous_labels, is_outlier, spherical_kmeans.labels_)
+            l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_labels = self._fit_window(window_values, previous_labels)
             label_agreement[row] = _label_agreement(previous_labels, window_labels)
             matched_labels[window_rows] = window_labels
             
             # Regime probabilities of the last month, now and next month
             transition = _transition_matrix(window_labels, n_states)
             labels[row] = window_labels[-1]
-            probabilities[row] = self._month_probabilities(l2_kmeans, outlier_cluster, spherical_kmeans, mapping, values[row])
+            probabilities[row] = self._month_probabilities(l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_values[-1])
             next_probabilities[row] = _forecast_probabilities(probabilities[row], transition)
             transition_matrices[row] = transition
             
@@ -438,6 +524,8 @@ class RollingKMeans(BaseKMeans):
         self._l2_centroid_norms = pd.DataFrame(l2_centroid_norms, index=dates, columns=["Typical", "Outlier (Regime 0)"], dtype="float64")
         self._spherical_centroid_norms = pd.DataFrame(spherical_centroid_norms, index=dates, columns=regime_names[1:], dtype="float64")
         self._label_agreement = pd.Series(label_agreement, index=dates, name="label_agreement", dtype="float64")
+        last_window = self._last_window(n_dates)
+        self._window_labels = pd.Series(matched_labels[last_window], index=dates[last_window], name="regime", dtype="int64")
         
         return self
     
@@ -456,7 +544,7 @@ class RollingKMeans(BaseKMeans):
     @property
     def l2_centroid_norms(self) -> pd.DataFrame:
         """Euclidean norm of the typical and outlier L2 centroids at each window end date."""
-        self._check_fitted()
+        self._check_backtested()
         return self._l2_centroid_norms
     
     @property
@@ -465,14 +553,20 @@ class RollingKMeans(BaseKMeans):
         Euclidean norm of each spherical regime centroid at each window end date.
         A centroid is the mean of its months' unit vectors, so its norm equals their mean cosine similarity to the centroid direction (1 = all months point the same way).
         """
-        self._check_fitted()
+        self._check_backtested()
         return self._spherical_centroid_norms
     
     @property
     def label_agreement(self) -> pd.Series:
         """Share of typical months shared with the previous window whose regime id is unchanged after matching."""
-        self._check_fitted()
+        self._check_backtested()
         return self._label_agreement
+    
+    @property
+    def window_labels(self) -> pd.Series:
+        """Regime of every month in the most recent window (latest fit, or last window of backtest)."""
+        self._check_fitted()
+        return self._window_labels
     
     def plot_transition_matrix(self, aggregate:str="latest") -> plt.Figure:
         """
@@ -485,7 +579,7 @@ class RollingKMeans(BaseKMeans):
         - Figure with the raw and the normalized transition matrix side by side.
         """
         self._check_fitted()
-        fitted = self._labels.to_numpy() >= 0
+        fitted = ~np.isnan(self._transition_matrices).all(axis=(1, 2)) #dates before the first full window have all-NaN matrices
         if aggregate == "latest":
             transition = self._transition_matrices[fitted][-1]
         elif aggregate == "average":
@@ -519,7 +613,7 @@ class RollingKMeans(BaseKMeans):
         Outputs:
         - Figure of centroid norms against window end date.
         """
-        self._check_fitted()
+        self._check_backtested()
         fitted = self._labels.to_numpy() >= 0
         spherical = self._spherical_centroid_norms[fitted]
         if smooth:
@@ -552,3 +646,36 @@ class RollingKMeans(BaseKMeans):
         plt.tight_layout()
         
         return fig
+
+class RollingPCAKMeans(RollingKMeans):
+    """
+    Point-in-time PCA followed by the two-step k-means, both fitted on the same expanding or sliding window of the raw panel.
+    In each window the panel is standardized with the window's own statistics, PCA is fitted on it, and the scores of every row of the window are clustered,
+    so all months in a window are clustered in one consistent PC space (unlike clustering the stitched last-row scores of RollingPCA.backtest).
+    PC signs and rotation differ across windows, which does not affect regime ids since they are carried over by the months consecutive windows share.
+    With a variance threshold the number of components can change across windows, so L2 centroid norms are less comparable over time than spherical centroid norms.
+    backtest and fit behave as in RollingKMeans.
+    
+    Inputs:
+    - window_type: "expanding" (all history up to each date) or "sliding" (the last window_size rows).
+    - window_size: minimum history for an expanding window, or the fixed width of a sliding window, in rows. Default is set to 48 months.
+    - n_components: number of PCA components to keep. Mutually exclusive with threshold.
+    - threshold: cumulative explained variance in (0, 1] to reach. Mutually exclusive with n_components. Defaults to 0.95 when neither is given.
+    - n_regimes: number of spherical regimes r, fixed across windows. Default 5 replicates the paper's elbow choice (Section 4.2).
+    - n_init: number of k-means restarts per fit.
+    - random_state: seed for k-means initialisation.
+    """
+    
+    def __init__(self, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0):
+        self.n_components = n_components
+        self.threshold = threshold
+        super().__init__(window_type, window_size, n_regimes, n_init, random_state, None)
+    
+    def _check_inputs(self) -> None:
+        super()._check_inputs()
+        StaticPCA(self.n_components, self.threshold) #raises on invalid PCA settings
+    
+    def _window_values(self, data:pd.DataFrame, window_rows:np.ndarray) -> np.ndarray:
+        """PCA scores of every row of the window, from a PCA fitted on that window only, shape (n_months, n_components)."""
+        pca = StaticPCA(self.n_components, self.threshold).fit(data.iloc[window_rows])
+        return pca.fitted_data.to_numpy(dtype=np.float64)
