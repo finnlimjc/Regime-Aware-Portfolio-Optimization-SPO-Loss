@@ -3,3 +3,4 @@
 *.pyc
 CLAUDE.md
 /models
+/.vscode
