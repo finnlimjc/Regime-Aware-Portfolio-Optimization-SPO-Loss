@@ -4,7 +4,7 @@
 
 This project builds a regime-aware tactical asset allocation (TAA) strategy for US sector ETFs. Macroeconomic regimes are detected from the FRED-MD panel, and the regime forecasts are then used as inputs to a portfolio optimization step trained with a Smart Predict-then-Optimize (SPO) loss.
 
-The pipeline has three stages:
+The pipeline has four stages:
 
 1. **Data pipeline**: Download the FRED-MD monthly macroeconomic panel and daily adjusted OHLCV prices for SPY and the nine SPDR sector ETFs (XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY). The data is then cleaned and made point-in-time.
 2. **Regime detection**: Replicates the two-step k-means regime model of Oliveira et al. (2026):
@@ -12,7 +12,8 @@ The pipeline has three stages:
     - L2 k-means with `k=2` separates outlier months (Regime 0).
     - Spherical k-means with `k=5` splits the remaining months into Regimes 1 to 5.
     - Regime ids are carried across refits by matching labels on overlapping months. Transition matrices give next-month regime probabilities.
-3. **Portfolio optimization** (in progress): Uses the next-month regime probabilities to allocate across the ETFs, using month-end closes for decisions and next month-start opens for execution.
+3. **Regime-weighted forecast**: On the same window, each ETF's excess return is regressed on the Fama-French five factors. The mean factor return in each regime, weighted by the next-month regime probabilities, gives a forecast of each ETF's next-month excess return.
+4. **Portfolio optimization** (in progress): Turns the forecast and a trailing sample covariance into long-only weights (min-variance, max-Sharpe or mean-variance utility) with cvxpy, using month-end closes for decisions and next month-start opens for execution. The SPO+ loss is still to come.
 
 Point-in-time correctness is applied throughout. Missing values are forward-filled rather than imputed with future data, transformations and standardization only use rows inside each window, and FRED-MD releases are lagged by one month to match their publication dates.
 
@@ -28,7 +29,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Dependencies (`requirements.txt`): `numpy`, `pandas`, `yfinance`, `matplotlib`, `scikit-learn`, `scipy`.
+Dependencies (`requirements.txt`): `numpy`, `pandas`, `yfinance`, `matplotlib`, `scikit-learn`, `scipy`, `cvxpy`.
 
 The notebooks call `os.chdir('..')` in their first cell so that `src.*` imports and the `data/` and `models/` paths resolve from the repository root. Launch Jupyter from the repository root or from `notebooks/`.
 
@@ -43,36 +44,31 @@ The notebooks call `os.chdir('..')` in their first cell so that `src.*` imports 
 │   └── processed/
 │       ├── fred_md.pkl                # Cleaned FRED-MD panel (Group 6 removed)
 │       ├── fred_md_tcodes.pkl         # Transformation code per series
-│       └── fred_md_group_indices.pkl  # PC1 index per FRED-MD variable group
+│       ├── fred_md_group_indices.pkl  # PC1 index per FRED-MD variable group
+│       └── fama_french_five_factor.csv# Monthly Fama/French 5 factors (2x3), saved manually
 ├── models/                            # Not tracked by git; pickled RollingKMeans models from notebook 02
 ├── notebooks/
 │   ├── 01_data_pipeline.ipynb         # Download, clean and inspect the datasets
 │   ├── 02_taa_regime_model.ipynb      # PCA + two-step k-means regime detection and analysis
-│   └── 03_portfolio_optimization.ipynb# Regime-aware portfolio optimization (in progress)
+│   └── 03_regime_regression_mvo.ipynb # Regime-weighted Fama-French forecast + max-Sharpe backtest (in progress)
 ├── src/
 │   ├── data/
 │   │   ├── input.py                   # download_fred_md, download_etf_prices
-│   │   ├── process.py                 # load_fred_md, clean_fred_md
-│   │   ├── transformations.py         # t-codes, standardization, monthly resampling, price alignment
+│   │   ├── process.py                 # load_fred_md, clean_fred_md, load_fama_french
+│   │   ├── transformations.py         # t-codes, standardization, monthly resampling, price alignment, align_to_release
 │   │   └── fred_md_groups.py          # The 8 FRED-MD variable groups (from the FRED-MD appendix)
 │   ├── model/
 │   │   ├── pca.py                     # StaticPCA, RollingPCA
-│   │   ├── kmeans.py                  # BaseKMeans, RollingKMeans (two-step regime detector)
+│   │   ├── kmeans.py                  # BaseKMeans, RollingKMeans, RollingPCAKMeans, RollingRegimeFactorModel
+│   │   ├── fama_french.py             # fit_factor_loadings, regime_factor_premia, expected_excess_returns
 │   │   └── time_splits.py             # sliding_window, expanding_window generators
 │   ├── evaluation/
-│   │   └── regime_analysis.py         # Group indices, regime averages, heatmap / overlay / boxplot charts
-│   └── portfolio_optimization/        # Portfolio optimization (in progress)
+│   │   ├── regime_analysis.py         # Group indices, regime averages, heatmap / overlay / boxplot charts
+│   │   └── performance.py             # performance_summary, plot_cumulative_returns, plot_weights
+│   └── portfolio_optimization/
+│       └── mean_variance.py           # min_variance_weights, max_sharpe_weights, mean_variance_weights (cvxpy)
 └── requirements.txt
 ```
-
-### Key components
-
-| Module | Component | Purpose |
-|---|---|---|
-| `src/model/pca.py` | `StaticPCA` | PCA fitted once on the full sample with `fit`. Descriptive only, as it is not point-in-time. Exposes `loadings`, `explained_variance` and `plot_cumulative_variance`. |
-| `src/model/pca.py` | `RollingPCA` | Keeps either a fixed `n_components` or enough components to reach a variance `threshold`. `backtest` standardizes and fits PCA on every expanding/sliding window, storing the window's last-row score (`processed_data`), `explained_variance` and `n_retained` at each window end date. `fit` fits only the latest window, as it would be run live. After either call, `fitted_data` holds the scores of every row in the last window, and `transform` projects new rows using that window's scaler and components. |
-| `src/model/kmeans.py` | `RollingKMeans` | Two-step k-means on each window. Exposes `labels`, `probabilities`, `next_probabilities`, `transition_matrices`, centroid norms and plotting helpers. |
-| `src/evaluation/regime_analysis.py` | `group_indices`, `regime_averages`, `plot_regime_*` | Gives each regime an economic interpretation by using the PC1 index of each FRED-MD variable group, signed so that an anchor series (e.g. `INDPRO`, `PAYEMS`) loads positively. |
 
 ## 4. Dataset Preparation
 
@@ -131,6 +127,12 @@ daily = pd.read_csv("data/raw/etf_prices.csv", header=[0, 1], index_col=0, skipr
 
   Do not resample a month that has not finished yet, as the last available bar would be labelled as the month-end.
 
-### 4.3 Aligning macro data to prices
+### 4.3 Fama-French factors
+
+- **Source**: [Kenneth R. French Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html), Fama/French 5 Factors (2x3), monthly. Saved manually as `data/processed/fama_french_five_factor.csv`, with a `YYYYMM` date column and returns in percent.
+- **Loading**: `load_fama_french` converts the percentages to decimals and labels each row with the end of the month it covers (`202608` is 2026-08-31). This is the observation date, not the release date.
+- **Release timing**: a month's factors are published after its month-end, so `align_to_release` moves each row forward by `release_lag` month-ends. With the default of 1, the September factors are first usable at the 31 Oct close. Rows that move together, such as the factors and the ETF returns of the same month, stay paired.
+
+### 4.4 Aligning macro data to prices
 
 A FRED-MD row labelled 1 August covers July and is released in mid-August, so it cannot be used at the July month-end close. `align_to_prices` shifts each FRED-MD label forward by one month-end (1 Jul → 31 Jul) and keeps only the dates present in both the panel and the price index. As a result, each release is first used on the earliest month-end at which it was actually available.
