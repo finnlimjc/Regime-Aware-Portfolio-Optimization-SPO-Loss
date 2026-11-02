@@ -4,8 +4,6 @@ import matplotlib.pyplot as plt
 from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans
 
-from src.data.transformations import align_to_release
-from src.model.fama_french import expected_excess_returns, fit_factor_loadings, regime_factor_premia
 from src.model.pca import StaticPCA
 from src.model.time_splits import expanding_window, sliding_window
 
@@ -82,21 +80,22 @@ def _transition_matrix(labels:np.ndarray, n_states:int) -> np.ndarray:
         transition = counts / departures
     return transition
 
-def _forecast_probabilities(probabilities:np.ndarray, transition:np.ndarray) -> np.ndarray:
+def _forecast_probabilities(probabilities:np.ndarray, transition:np.ndarray, steps:int) -> np.ndarray:
     """
-    Next-month regime probabilities (eq 7): this month's probabilities propagated one step through the transition matrix.
-    next[j] = sum over i of probabilities[i] * transition[i, j].
+    Regime probabilities steps months ahead (eq 7 applied steps times): this month's probabilities propagated through the transition matrix.
+    One step is next[j] = sum over i of probabilities[i] * transition[i, j].
     
     Inputs:
     - probabilities: current regime probabilities, shape (n_states,), summing to 1.
     - transition: transition matrix from _transition_matrix, shape (n_states, n_states).
+    - steps: number of months ahead to forecast, at least 1.
     
     Outputs:
-    - Forecast probabilities of each regime next month, shape (n_states,), summing to 1.
+    - Forecast probabilities of each regime steps months ahead, shape (n_states,), summing to 1.
     """
     n_states = len(probabilities)
     persistent = np.where(np.isnan(transition), np.eye(n_states), transition) # a regime that never transitioned is assumed to persist
-    return probabilities @ persistent
+    return probabilities @ np.linalg.matrix_power(persistent, steps)
 
 def _match_labels(previous:np.ndarray, current:np.ndarray, n_regimes:int) -> np.ndarray:
     """
@@ -326,7 +325,7 @@ class RollingKMeans(BaseKMeans):
     Regime ids 1..n_regimes are carried across windows by matching the labels of the months consecutive windows share,
     so ids keep their meaning even though each window is clustered from scratch.
     
-    backtest clusters every window and stores the last month's label, regime probabilities, next-month probabilities, the window's transition matrix and centroid norms at each window end date.
+    backtest clusters every window and stores the last month's label, regime probabilities, steps-ahead probabilities, the window's transition matrix and centroid norms at each window end date.
     
     fit clusters only the latest window, as done live at a single point in time, and keeps the labels of every month in that window.
     
@@ -337,11 +336,14 @@ class RollingKMeans(BaseKMeans):
     - n_init: number of k-means restarts per fit.
     - random_state: seed for k-means initialisation.
     - na_handling: None raises an error if the data has NaNs; "drop" removes the columns (not rows) containing any NaN before fitting, e.g. the high-order PCs that are missing in windows retaining fewer components.
+    - steps: number of months between the last month of the window and the month next_probabilities forecasts.
+    E.g. 2 when the last macro month is Jan and the portfolio decided at the 28 Feb close is held over March.
     """
     
-    def __init__(self, window_type:str="expanding", window_size:int=48, n_regimes:int=5, n_init:int=10, random_state:int=0, na_handling:str|None=None):
+    def __init__(self, window_type:str="expanding", window_size:int=48, n_regimes:int=5, n_init:int=10, random_state:int=0, na_handling:str|None=None, steps:int=1):
         self.window_type = window_type
         self.window_size = window_size
+        self.steps = steps
         super().__init__(n_regimes, n_init, random_state, na_handling)
         
         self._next_probabilities = None
@@ -357,6 +359,8 @@ class RollingKMeans(BaseKMeans):
             raise ValueError("window_type must be 'expanding' or 'sliding'")
         if self.window_size <= 0:
             raise ValueError("window_size must be a positive integer")
+        if self.steps < 1:
+            raise ValueError("steps must be at least 1")
     
     def _check_backtested(self) -> None:
         if self._label_agreement is None:
@@ -451,10 +455,10 @@ class RollingKMeans(BaseKMeans):
             previous_labels = self._window_labels.reindex(dates, fill_value=-1).to_numpy(dtype=np.int64) # align position for _match_labels()
         l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_labels = self._fit_window(values, previous_labels)
         
-        # Regime probabilities of the last month, now and next month
+        # Regime probabilities of the last month, now and steps months ahead
         transition = _transition_matrix(window_labels, n_states)
         probabilities = self._month_probabilities(l2_kmeans, outlier_cluster, spherical_kmeans, mapping, values[-1])
-        next_probabilities = _forecast_probabilities(probabilities, transition)
+        next_probabilities = _forecast_probabilities(probabilities, transition, self.steps)
         self._on_window(0, dates, window_labels, next_probabilities)
         
         # Only the latest fit is kept; per-window results belong to backtest
@@ -509,11 +513,11 @@ class RollingKMeans(BaseKMeans):
             label_agreement[row] = _label_agreement(previous_labels, window_labels)
             matched_labels[window_rows] = window_labels
             
-            # Regime probabilities of the last month, now and next month
+            # Regime probabilities of the last month, now and steps months ahead
             transition = _transition_matrix(window_labels, n_states)
             labels[row] = window_labels[-1]
             probabilities[row] = self._month_probabilities(l2_kmeans, outlier_cluster, spherical_kmeans, mapping, window_values[-1])
-            next_probabilities[row] = _forecast_probabilities(probabilities[row], transition)
+            next_probabilities[row] = _forecast_probabilities(probabilities[row], transition, self.steps)
             transition_matrices[row] = transition
             self._on_window(row, dates[window_rows], window_labels, next_probabilities[row])
             
@@ -538,7 +542,7 @@ class RollingKMeans(BaseKMeans):
     
     @property
     def next_probabilities(self) -> pd.DataFrame:
-        """Regime probabilities for the month after each window end date."""
+        """Regime probabilities steps months after the last month of each window, stored at the window end date."""
         self._check_fitted()
         return self._next_probabilities
     
@@ -671,12 +675,13 @@ class RollingPCAKMeans(RollingKMeans):
     - n_regimes: number of spherical regimes r, fixed across windows. Default 5 replicates the paper's elbow choice (Section 4.2).
     - n_init: number of k-means restarts per fit.
     - random_state: seed for k-means initialisation.
+    - steps: number of months between the last month of the window and the month next_probabilities forecasts.
     """
     
-    def __init__(self, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0):
+    def __init__(self, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1):
         self.n_components = n_components
         self.threshold = threshold
-        super().__init__(window_type, window_size, n_regimes, n_init, random_state, None)
+        super().__init__(window_type, window_size, n_regimes, n_init, random_state, None, steps)
     
     def _check_inputs(self) -> None:
         super()._check_inputs()
@@ -686,189 +691,3 @@ class RollingPCAKMeans(RollingKMeans):
         """PCA scores of every row of the window, from a PCA fitted on that window only, shape (n_months, n_components)."""
         pca = StaticPCA(self.n_components, self.threshold).fit(data.iloc[window_rows])
         return pca.fitted_data.to_numpy(dtype=np.float64)
-
-class RollingRegimeFactorModel(RollingPCAKMeans):
-    """
-    Point-in-time per-window PCA and two-step k-means (as in RollingPCAKMeans), followed by a regime-weighted Fama-French forecast of each asset's next-month excess return, all on the same window.
-    At each window end date t, using only the factor months released by t:
-    1. Time-series OLS of each asset's excess return on the same month's factors: r_i,m - rf_m = a_i + beta_i' f_m + e_i,m.
-    2. Regime factor premia: E[f | k] is the mean factor return over the released months the window labels as regime k.
-    Regimes with fewer than min_regime_months labelled months use the mean over all labelled months.
-    3. Forecast: mu_i = beta_i' sum_k P_k(t+1) E[r | k], plus a_i when include_alpha is True.
-    
-    Inputs:
-    - factor_names: factor columns of the Fama-French frame to regress on.
-    - risk_free: risk-free rate column of the Fama-French frame, subtracted from the asset returns.
-    - release_lag: number of month-ends between the end of a factor month and the first close that can use it.
-    - include_alpha: whether to add the fitted intercept to the forecast. Default False, see above.
-    - min_regime_months: regimes with fewer labelled factor months use the mean over all labelled months.
-    - min_regression_months: minimum number of released months with every asset return present to fit the regression. Earlier window end dates are left as NaN.
-    - window_type: "expanding" (all history up to each date) or "sliding" (the last window_size rows).
-    - window_size: minimum history for an expanding window, or the fixed width of a sliding window, in rows. Default is set to 48 months.
-    - n_components: number of PCA components to keep. Mutually exclusive with threshold.
-    - threshold: cumulative explained variance in (0, 1] to reach. Mutually exclusive with n_components. Defaults to 0.95 when neither is given.
-    - n_regimes: number of spherical regimes r, fixed across windows. Default 5 replicates the paper's elbow choice (Section 4.2).
-    - n_init: number of k-means restarts per fit.
-    - random_state: seed for k-means initialisation.
-    """
-    
-    def __init__(self, factor_names:list[str], risk_free:str="rf", release_lag:int=1, include_alpha:bool=False, min_regime_months:int=12, min_regression_months:int=36, 
-                 window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0):
-        self.factor_names = factor_names
-        self.risk_free = risk_free
-        self.release_lag = release_lag
-        self.include_alpha = include_alpha
-        self.min_regime_months = min_regime_months
-        self.min_regression_months = min_regression_months
-        super().__init__(window_type, window_size, n_components, threshold, n_regimes, n_init, random_state)
-        
-        self._release_dates = None
-        self._factor_values = None
-        self._excess_returns = None
-        self._assets = None
-        self._alphas = None
-        self._betas = None
-        self._factor_premia = None
-        self._regime_months = None
-        self._expected_returns = None
-    
-    def _check_inputs(self) -> None:
-        super()._check_inputs()
-        if self.release_lag < 0:
-            raise ValueError("release_lag must be non-negative")
-        if self.min_regime_months < 0:
-            raise ValueError("min_regime_months must be non-negative")
-        if self.min_regression_months <= len(self.factor_names):
-            raise ValueError("min_regression_months must exceed the number of factors")
-    
-    def _load_factor_data(self, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> None:
-        """
-        Move the factors and asset returns to their release dates and keep them as arrays, so each window only reads the months released by its end date.
-        
-        Inputs:
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
-        """
-        released_factors = align_to_release(factors, self.release_lag)
-        released_returns = align_to_release(asset_returns, self.release_lag).reindex(released_factors.index) #keeps each return paired with its month's factors
-        self._release_dates = released_factors.index
-        self._factor_values = released_factors[self.factor_names].to_numpy(dtype=np.float64)
-        self._excess_returns = released_returns.sub(released_factors[self.risk_free], axis=0).to_numpy(dtype=np.float64)
-        self._assets = asset_returns.columns
-    
-    def _allocate_forecasts(self, n_rows:int) -> None:
-        n_assets = len(self._assets)
-        n_factors = len(self.factor_names)
-        n_states = self.n_regimes + 1
-        self._alphas = np.full((n_rows, n_assets), np.nan, dtype=np.float64)
-        self._betas = np.full((n_rows, n_assets, n_factors), np.nan, dtype=np.float64)
-        self._factor_premia = np.full((n_rows, n_states, n_factors), np.nan, dtype=np.float64)
-        self._regime_months = np.full((n_rows, n_states), -1, dtype=np.int64)
-        self._expected_returns = np.full((n_rows, n_assets), np.nan, dtype=np.float64)
-    
-    def _wrap_forecasts(self, dates:pd.DatetimeIndex) -> None:
-        regime_names = [f"Regime {regime}" for regime in range(self.n_regimes + 1)]
-        self._alphas = pd.DataFrame(self._alphas, index=dates, columns=self._assets, dtype="float64")
-        self._regime_months = pd.DataFrame(self._regime_months, index=dates, columns=regime_names, dtype="int64")
-        self._expected_returns = pd.DataFrame(self._expected_returns, index=dates, columns=self._assets, dtype="float64")
-    
-    def _on_window(self, row:int, window_dates:pd.DatetimeIndex, window_labels:np.ndarray, next_probabilities:np.ndarray) -> None:
-        """
-        Fit the factor model on the factor months released by the window end date and store the regime-weighted forecast at row.
-        Rows with fewer than min_regression_months complete months of asset returns are left as NaN.
-        
-        Inputs:
-        - row: position of the window end date in the results.
-        - window_dates: month-end dates of the window, at which each row of the panel is first usable.
-        - window_labels: regime of each month of the window (0 for outliers).
-        - next_probabilities: probability of each regime next month, from the window end date, shape (n_states,).
-        """
-        # Filter and check that the minimum number of observations is met within the current window
-        n_known = self._release_dates.searchsorted(window_dates[-1], side="right") #returns the position after any entries equal to the target
-        factor_values = self._factor_values[:n_known]
-        excess_returns = self._excess_returns[:n_known]
-        has_returns = ~np.isnan(excess_returns).any(axis=1)
-        if has_returns.sum() < self.min_regression_months:
-            return
-        
-        # Regime labels moved with the same release lag, so each label is paired with the factor month of the same calendar month
-        labels = pd.Series(window_labels, index=window_dates, name="regime", dtype="int64")
-        released_labels = align_to_release(labels.to_frame(), self.release_lag)["regime"]
-        month_regimes = released_labels.reindex(self._release_dates[:n_known], fill_value=-1).to_numpy(dtype=np.int64)
-        
-        alphas, betas = fit_factor_loadings(factor_values[has_returns], excess_returns[has_returns])
-        premia, n_months = regime_factor_premia(factor_values, month_regimes, self.n_regimes + 1, self.min_regime_months)
-        self._alphas[row] = alphas
-        self._betas[row] = betas
-        self._factor_premia[row] = premia
-        self._regime_months[row] = n_months
-        self._expected_returns[row] = expected_excess_returns(alphas, betas, premia, next_probabilities, self.include_alpha)
-    
-    def fit(self, data:pd.DataFrame, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> "RollingRegimeFactorModel":
-        """
-        Fit the PCA, two-step k-means and factor model on the latest window only, as done live at a single point in time.
-        Regime ids are carried over from the previous fit or backtest, so repeated fits on growing data reproduce backtest.
-        
-        Inputs:
-        - data: tcode-transformed panel indexed by the month-end at which each row is first usable. Must contain no NaN values.
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
-        
-        Outputs:
-        - self, with the RollingKMeans.fit results and alphas, betas, factor_premia, regime_months and expected_returns of the last month populated.
-        """
-        self._load_factor_data(factors, asset_returns)
-        self._allocate_forecasts(1)
-        super().fit(data) # runs _on_window
-        self._wrap_forecasts(self._probabilities.index)
-        
-        return self
-    
-    def backtest(self, data:pd.DataFrame, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> "RollingRegimeFactorModel":
-        """
-        Fit the PCA, two-step k-means and factor model on every window of the data.
-        
-        Inputs:
-        - data: tcode-transformed panel indexed by the month-end at which each row is first usable. Must contain no NaN values.
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
-        
-        Outputs:
-        - self, with the RollingKMeans.backtest results and alphas, betas, factor_premia, regime_months and expected_returns at each window end date populated.
-        """
-        self._load_factor_data(factors, asset_returns)
-        self._allocate_forecasts(len(data))
-        super().backtest(data) # runs _on_window
-        self._wrap_forecasts(data.index)
-        
-        return self
-    
-    @property
-    def alphas(self) -> pd.DataFrame:
-        """Fitted intercept of each asset at each window end date, whether or not it is included in the forecast."""
-        self._check_fitted()
-        return self._alphas
-    
-    @property
-    def betas(self) -> np.ndarray:
-        """Factor betas at each window end date, shaped (dates, assets, factors)."""
-        self._check_fitted()
-        return self._betas
-    
-    @property
-    def factor_premia(self) -> np.ndarray:
-        """Mean factor return in each regime at each window end date, shaped (dates, regimes, factors)."""
-        self._check_fitted()
-        return self._factor_premia
-    
-    @property
-    def regime_months(self) -> pd.DataFrame:
-        """Number of labelled factor months in each regime at each window end date (-1 where no forecast is available)."""
-        self._check_fitted()
-        return self._regime_months
-    
-    @property
-    def expected_returns(self) -> pd.DataFrame:
-        """Regime-weighted next-month excess return forecast of each asset at each window end date."""
-        self._check_fitted()
-        return self._expected_returns

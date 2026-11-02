@@ -57,23 +57,20 @@ def month_start_open(daily:pd.DataFrame) -> pd.DataFrame:
 
 def align_to_prices(fred_md_panel:pd.DataFrame, prices:pd.DataFrame) -> pd.DataFrame:
     """
-    Align a FRED-MD panel to the price month-ends so each row only uses data released by that date.
-    A row labelled 1 Aug covers July and is released in mid-Aug, so the Jul month-end close can only use the row labelled 1 Jul (June data).
-    Shifting the label by one month-end (1 Jul -> 31 Jul) puts each release on the first price date that can use it.
+    Keep only the rows of a FRED-MD panel whose dates are also price month-ends. No dates are shifted:
+    the panel must already be indexed by the month-end close at which each row is first usable.
+    A FRED-MD row labelled 1 Jul holds July data and is released in mid-Aug, so move it to 31 Jul (+ MonthEnd(0)) and then
+    to 31 Aug with align_to_release(panel, 1) before calling this.
     
     Inputs:
-    - fred_md_panel: FRED-MD panel indexed by first-of-month labels.
+    - fred_md_panel: FRED-MD panel indexed by the month-end at which each row is first usable.
     - prices: month-end prices whose index defines the dates to keep.
     
     Outputs:
-    - Panel indexed by month-end, restricted to dates present in both panel and prices so no NaN rows are introduced.
+    - Panel restricted to dates present in both panel and prices so no NaN rows are introduced.
     """
-    aligned = fred_md_panel.copy()
-    aligned.index = aligned.index + pd.offsets.MonthEnd(1) # 2025-08-01 -> 2025-08-31
-    shared_dates = aligned.index.intersection(prices.index)
-    aligned = aligned.loc[shared_dates]
-    
-    return aligned
+    shared_dates = fred_md_panel.index.intersection(prices.index)
+    return fred_md_panel.loc[shared_dates]
 
 def complete_rows(panel:pd.DataFrame) -> pd.DataFrame:
     """
