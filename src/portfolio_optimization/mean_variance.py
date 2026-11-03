@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import cvxpy as cp
 
 def _normalise_long_only(weights:np.ndarray) -> np.ndarray:
@@ -66,3 +67,32 @@ def mean_variance_weights(expected_returns:np.ndarray, covariance:np.ndarray, ri
     problem = cp.Problem(cp.Maximize(utility), [cp.sum(weights) == 1.0, weights >= 0.0])
     problem.solve()
     return _normalise_long_only(weights.value)
+
+def rolling_mean_variance_weights(expected_returns:pd.DataFrame, covariances:np.ndarray, risk_aversion:float, weight_penalty:float=0.0, turnover_penalty:float=0.0) -> pd.DataFrame:
+    """
+    mean_variance_weights at each decision date, carrying each decision's weights into the next so turnover_penalty applies to the change from the previous decision.
+    Equal weights are held before the first decision, as in RollingSPOPlus. With turnover_penalty=0 every decision is independent.
+
+    Inputs:
+    - expected_returns: forecast return of each asset, one row per decision date.
+    - covariances: covariance at each decision date in the row order of expected_returns, shape (n_decisions, n_assets, n_assets).
+    - risk_aversion: penalty on variance, as in mean_variance_weights.
+    - weight_penalty: l2 penalty on the weights, as in mean_variance_weights.
+    - turnover_penalty: transaction fee per unit of turnover, as in mean_variance_weights.
+
+    Outputs:
+    - Weights with the index and columns of expected_returns, each row in [0, 1] and summing to 1.
+    """
+    forecasts = expected_returns.to_numpy(dtype=np.float64)
+    n_decisions, n_assets = forecasts.shape
+    if len(covariances) != n_decisions:
+        raise ValueError(f"covariances has {len(covariances)} matrices for {n_decisions} decision dates")
+
+    weights = np.empty((n_decisions, n_assets), dtype=np.float64)
+    held = np.full(n_assets, 1.0 / n_assets, dtype=np.float64)
+    for decision in range(n_decisions):
+        previous_weights = held if turnover_penalty != 0.0 else None #a zero-cost turnover term still changes the solver path
+        held = mean_variance_weights(forecasts[decision], covariances[decision], risk_aversion, weight_penalty, turnover_penalty, previous_weights)
+        weights[decision] = held
+
+    return pd.DataFrame(weights, index=expected_returns.index, columns=expected_returns.columns, dtype="float64")

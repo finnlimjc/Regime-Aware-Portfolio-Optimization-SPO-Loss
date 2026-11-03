@@ -65,10 +65,10 @@ def expected_excess_returns(alphas:np.ndarray, betas:np.ndarray, premia:np.ndarr
     - betas: factor betas, shape (n_assets, n_factors).
     - premia: mean factor return in each regime, shape (n_states, n_factors).
     - next_probabilities: forecast probability of each regime in the holding month, shape (n_states,).
-    - include_alpha: whether to add the intercept to the expected return.
+    - include_alpha: whether to add the intercept to the expected excess return.
     
     Outputs:
-    - Regime-Weighted Expected excess return of each asset, shape (n_assets,).
+    - Regime-weighted expected excess return of each asset, shape (n_assets,).
     """
     blended_premia = next_probabilities @ premia
     factor_forecast = betas @ blended_premia

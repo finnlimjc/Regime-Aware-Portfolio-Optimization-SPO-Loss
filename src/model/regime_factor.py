@@ -2,32 +2,29 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from src.data.transformations import align_to_release
 from src.model.fama_french import fit_factor_loadings, regime_factor_premia, expected_excess_returns
 from src.model.kmeans import RollingPCAKMeans
 
 class RollingRegimeFactorModel(RollingPCAKMeans):
     """
     Point-in-time per-window PCA and two-step k-means (as in RollingPCAKMeans), followed by a regime-weighted Fama-French expected excess return of each asset over the holding month, all on the same window.
-    The macro panel and the factors are both passed on their observation months, and each is moved to its own release date (macro_release_lag, factor_release_lag),
-    so regime labels and factors are paired by the month they measure even when the two release lags differ.
+    The model does no date shifting or reindexing. The macro panel, factors and asset returns must share one publication_date index (from align_to_publication),
+    so each row holds one observation month: the regime label of the macro row at t is matched with the factors and asset returns at t, and results are dated by t.
     
-    At each window end date t, using only the macro and factor months released by t:
+    At each window end date t, using only the rows dated up to t:
     1. Time-series OLS of each asset's excess return on the same month's factors: r_i,m - rf_m = a_i + beta_i' f_m + e_i,m.
-    2. Regime factor premia: E[f | k] is the mean factor return over the released months the window labels as regime k, optionally exponentially weighted (premia_span or premia_halflife).
+    2. Regime factor premia: E[f | k] is the mean factor return over the months up to t that the window labels as regime k, optionally exponentially weighted (premia_span or premia_halflife).
     Regimes with fewer than min_regime_months labelled months use the pooled mean over all labelled months.
-    3. Regime-Weighted Expected Return: mu_i = beta_i' sum_k P_k(t+steps) E[f | k], plus a_i when include_alpha is True.
+    3. Regime-weighted expected excess return: mu_i = beta_i' sum_k P_k(t+steps) E[f | k], plus a_i when include_alpha is True.
     Only the regime probabilities are projected forward (through the transition matrix); the betas and premia are historical estimates assumed to be stable until the end of the holding month.
-    With both release lags at 1, the 28 Feb decision sees Jan macro and factors and holds March, so steps=2.
+    With a release lag of 1, the 28 Feb decision sees Jan macro and factors and holds March, so steps=2.
     
     Inputs:
     - factor_names: factor columns of the Fama-French frame to regress on.
     - risk_free: risk-free rate column of the Fama-French frame, subtracted from the asset returns.
-    - factor_release_lag: number of month-ends between the end of a factor month and the first close that can use it.
-    - macro_release_lag: number of month-ends between the end of a macro month and the first close that can use it. FRED-MD July data is out in mid-Aug, so 1 makes it usable at the 31 Aug close.
-    - include_alpha: whether to add the fitted intercept to the expected return. Default False.
+    - include_alpha: whether to add the fitted intercept to the expected excess return. Default False.
     - min_regime_months: regimes with fewer labelled factor months use the mean over all labelled months.
-    - min_regression_months: minimum number of released months with every asset return present to fit the regression. Earlier window end dates are left as NaN.
+    - min_regression_months: minimum number of months up to the window end date with every asset return present to fit the regression. Earlier window end dates are left as NaN.
     - premia_span: span of an exponentially weighted regime premium, alpha = 2 / (span + 1). Mutually exclusive with premia_halflife. Puts majority of the weight on the last 48 months.
     - premia_halflife: half-life in months of an exponentially weighted regime premium. Mutually exclusive with premia_span. Both None gives the simple mean.
     - window_type: "expanding" (all history up to each date) or "sliding" (the last window_size rows).
@@ -37,29 +34,24 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
     - n_regimes: number of spherical regimes r, fixed across windows. Default 5 replicates the paper's elbow choice (Section 4.2).
     - n_init: number of k-means restarts per fit.
     - random_state: seed for k-means initialisation.
-    - steps: number of months between the last macro month of the window and the holding month the regime probabilities are forecast for.
+    - steps: number of months between the month measured by the last macro row of the window and the holding month the regime probabilities are forecast for (release lag + 1 when the portfolio is held over the month after the decision).
+    - winsorize: None leaves the macro panel as is. A value q in (0, 0.5) clips each macro column of the window to its q and 1 - q quantiles (e.g. 0.05) before standardizing and PCA.
     """
     
-    def __init__(self, factor_names:list[str], risk_free:str="rf", factor_release_lag:int=1, macro_release_lag:int=1, include_alpha:bool=False, min_regime_months:int=12, min_regression_months:int=48,
+    def __init__(self, factor_names:list[str], risk_free:str="rf", include_alpha:bool=False, min_regime_months:int=12, min_regression_months:int=48,
                  premia_span:float|None=None, premia_halflife:float|None=None, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None,
-                 n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1):
+                 n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1, winsorize:float|None=None):
         self.factor_names = factor_names
         self.risk_free = risk_free
-        self.factor_release_lag = factor_release_lag
-        self.macro_release_lag = macro_release_lag
         self.include_alpha = include_alpha
         self.min_regime_months = min_regime_months
         self.min_regression_months = min_regression_months
         self.premia_span = premia_span
         self.premia_halflife = premia_halflife
-        super().__init__(window_type, window_size, n_components, threshold, n_regimes, n_init, random_state, steps)
+        super().__init__(window_type, window_size, n_components, threshold, n_regimes, n_init, random_state, steps, winsorize)
     
     def _check_inputs(self) -> None:
         super()._check_inputs()
-        if self.factor_release_lag < 0:
-            raise ValueError("factor_release_lag must be non-negative")
-        if self.macro_release_lag < 0:
-            raise ValueError("macro_release_lag must be non-negative")
         if self.min_regime_months < 0:
             raise ValueError("min_regime_months must be non-negative")
         if self.min_regression_months <= len(self.factor_names):
@@ -88,19 +80,23 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
         
         return "simple mean"
     
-    def _load_factor_data(self, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> None:
+    def _load_factor_data(self, data:pd.DataFrame, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> None:
         """
-        Keep the factors and asset returns as arrays with their observation and release dates, so each window only reads the months released by its end date.
+        Check that the inputs are aligned and keep the factors and asset returns as arrays with their dates, so each window only reads the rows dated up to its end date.
         
         Inputs:
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
+        - data: macro panel indexed by publication_date.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
+        - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data. NaN before an asset's first return.
         """
-        returns = asset_returns.reindex(factors.index) #keeps each return paired with its month's factors
-        self._observation_dates = factors.index
-        self._release_dates = align_to_release(factors, self.factor_release_lag).index
+        if not factors.index.equals(data.index) or not asset_returns.index.equals(data.index):
+            raise ValueError("data, factors and asset_returns must share the same index, e.g. from align_to_publication")
+        if factors[[*self.factor_names, self.risk_free]].isna().any().any():
+            raise ValueError("factors must contain no NaN values")
+        
+        self._factor_dates = factors.index
         self._factor_values = factors[self.factor_names].to_numpy(dtype=np.float64)
-        self._excess_returns = returns.sub(factors[self.risk_free], axis=0).to_numpy(dtype=np.float64)
+        self._excess_returns = asset_returns.sub(factors[self.risk_free], axis=0).to_numpy(dtype=np.float64)
         self._assets = asset_returns.columns
     
     def _allocate_results(self, n_rows:int) -> None:
@@ -147,27 +143,26 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
     
     def _on_window(self, row:int, window_dates:pd.DatetimeIndex, window_labels:np.ndarray, next_probabilities:np.ndarray) -> None:
         """
-        Fit the factor model on the factor months released by the window end date and store the regime-weighted expected excess return at row.
+        Fit the factor model on the factor rows dated up to the window end date and store the regime-weighted expected excess return at row.
         Rows with fewer than min_regression_months complete months of asset returns are left as NaN.
         
         Inputs:
         - row: position of the window end date in the results.
-        - window_dates: month-end dates of the window, at which each row of the macro panel is first usable.
+        - window_dates: publication dates of the window, the month-end close at which each row of the macro panel is first usable.
         - window_labels: regime of each month of the window (0 for outliers).
         - next_probabilities: probability of each regime in the holding month, steps months after the last macro month of the window, shape (n_states,).
         """
         # Filter and check that the minimum number of observations is met within the current window
-        n_known = self._release_dates.searchsorted(window_dates[-1], side="right") #returns the position after any entries equal to the target
+        n_known = self._factor_dates.searchsorted(window_dates[-1], side="right") #returns the position after any entries equal to the target
         factor_values = self._factor_values[:n_known]
         excess_returns = self._excess_returns[:n_known]
         has_returns = ~np.isnan(excess_returns).any(axis=1)
         if has_returns.sum() < self.min_regression_months:
             return
         
-        # Labels and factors are paired by the month they measure, since the macro and factor release lags can differ
-        observation_dates = window_dates - pd.offsets.MonthEnd(self.macro_release_lag)
-        labels = pd.Series(window_labels, index=observation_dates, name="regime", dtype="int64")
-        month_regimes = labels.reindex(self._observation_dates[:n_known], fill_value=-1).to_numpy(dtype=np.int64)
+        # Labels and factors that share a publication date measure the same month
+        labels = pd.Series(window_labels, index=window_dates, name="regime", dtype="int64")
+        month_regimes = labels.reindex(self._factor_dates[:n_known], fill_value=-1).to_numpy(dtype=np.int64)
         
         alphas, betas = fit_factor_loadings(factor_values[has_returns], excess_returns[has_returns])
         premia, pooled, n_months = regime_factor_premia(factor_values, month_regimes, self.n_regimes + 1, self.min_regime_months, self._premia_decay())
@@ -184,16 +179,16 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
         Regime ids are carried over from the previous fit or backtest, so repeated fits on growing data reproduce backtest.
         
         Inputs:
-        - data: tcode-transformed macro panel indexed by observation month-end (FRED-MD 1 Jul -> 31 Jul). Moved to release dates with macro_release_lag. Must contain no NaN values.
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
+        - data: tcode-transformed macro panel indexed by publication_date (FRED-MD July data -> 31 Aug), e.g. from align_to_publication. Must contain no NaN values.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
+        - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data.
         
         Outputs:
-        - self, with the RollingKMeans.fit results and asset_results and regime_results of the last month populated, dated by release date.
+        - self, with the RollingKMeans.fit results and asset_results and regime_results of the last month populated, dated by publication_date.
         """
-        self._load_factor_data(factors, asset_returns)
+        self._load_factor_data(data, factors, asset_returns)
         self._allocate_results(1)
-        super().fit(align_to_release(data, self.macro_release_lag)) # runs _on_window
+        super().fit(data) # runs _on_window
         self._wrap_results(self._probabilities.index)
         
         return self
@@ -203,18 +198,17 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
         Fit the PCA, two-step k-means and factor model on every window of the data.
         
         Inputs:
-        - data: tcode-transformed macro panel indexed by observation month-end (FRED-MD 1 Jul -> 31 Jul). Moved to release dates with macro_release_lag. Must contain no NaN values.
-        - factors: Fama-French frame indexed by observation month-end, with the factor_names and risk_free columns.
-        - asset_returns: calendar-month close-to-close returns of each asset, indexed by observation month-end.
+        - data: tcode-transformed macro panel indexed by publication_date (FRED-MD July data -> 31 Aug), e.g. from align_to_publication. Must contain no NaN values.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
+        - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data.
         
         Outputs:
-        - self, with the RollingKMeans.backtest results and asset_results and regime_results at each window end (release) date populated.
+        - self, with the RollingKMeans.backtest results and asset_results and regime_results at each window end (publication) date populated.
         """
-        released_data = align_to_release(data, self.macro_release_lag)
-        self._load_factor_data(factors, asset_returns)
-        self._allocate_results(len(released_data))
-        super().backtest(released_data) # runs _on_window
-        self._wrap_results(released_data.index)
+        self._load_factor_data(data, factors, asset_returns)
+        self._allocate_results(len(data))
+        super().backtest(data) # runs _on_window
+        self._wrap_results(data.index)
         
         return self
     
@@ -233,7 +227,6 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
     def plot_factor_premia(self) -> plt.Figure:
         """
         Plot the annualised premium of each regime and the pooled premium over time, one panel per factor.
-        A simple-mean premium that flattens out as the window grows barely reacts to new months, which premia_span or premia_halflife address.
         
         Outputs:
         - Figure of annualised premia against window end date.
@@ -251,7 +244,6 @@ class RollingRegimeFactorModel(RollingPCAKMeans):
                 ax.plot(annual_premia.index, annual_premia[regime], label=regime)
             
             ax.plot(annual_premia.index, annual_premia["Pooled"], color="black", linestyle="--", label="Pooled")
-            ax.axhline(0.0, color="black", linewidth=0.8)
             ax.set_title(f"Annualised {factor} Premium per Regime ({weighting})")
             ax.set_ylabel("Premium")
         

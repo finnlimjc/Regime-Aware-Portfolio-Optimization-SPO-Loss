@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This project builds a regime-aware tactical asset allocation (TAA) strategy for US sector ETFs. Macroeconomic regimes are detected from the FRED-MD panel, and the regime forecasts are then used as inputs to a portfolio optimization step trained with a Smart Predict-then-Optimize (SPO) loss.
+This project builds a regime-aware tactical asset allocation (TAA) strategy for US sector ETFs. Macroeconomic regimes are detected from the FRED-MD panel, and the regime probabilities weight Fama-French factor premia into a regime-weighted expected excess return for each ETF, which is the input to a portfolio optimization step trained with a Smart Predict-then-Optimize (SPO) loss.
 
 The pipeline has four stages:
 
@@ -11,15 +11,13 @@ The pipeline has four stages:
     - FRED-MD series are transformed using their t-codes and reduced with PCA, fitted on expanding or sliding windows so that each month only uses data available at that date.
     - L2 k-means with `k=2` separates outlier months (Regime 0).
     - Spherical k-means with `k=5` splits the remaining months into Regimes 1 to 5.
-    - Regime ids are carried across refits by matching labels on overlapping months. Transition matrices give next-month regime probabilities.
-3. **Regime-weighted forecast**: On the same window, each ETF's excess return is regressed on the Fama-French five factors. The mean factor return in each regime, weighted by the next-month regime probabilities, gives a forecast of each ETF's next-month excess return.
-4. **Portfolio optimization** (in progress): Turns the forecast and a trailing sample covariance into long-only weights (min-variance, max-Sharpe or mean-variance utility) with cvxpy, using month-end closes for decisions and next month-start opens for execution. The SPO+ loss is still to come.
+    - Regime ids are carried across refits by matching labels on overlapping months. Transition matrices propagate the latest regime probabilities `steps` months ahead, to the month the portfolio is held.
+3. **Regime-weighted expected excess returns**: On the same window, each ETF's excess return is regressed on the same month's Fama-French five factors, and regime labels are paired with the factor month they measure. The mean factor return in each regime (simple, or exponentially weighted with `premia_span` or `premia_halflife`), weighted by the holding-month regime probabilities, gives each ETF's regime-weighted expected excess return over the holding month. Only the regime probabilities are projected forward: the betas and premia are historical estimates, assumed to hold until the end of the holding month.
+4. **Portfolio optimization** (in progress): Turns the regime-weighted expected excess returns and a trailing sample covariance into long-only weights (min-variance, max-Sharpe or mean-variance utility) with cvxpy, using month-end closes for decisions and next month-start opens for execution. The SPO+ loss is still to come.
 
-Point-in-time correctness is applied throughout. Missing values are forward-filled rather than imputed with future data, transformations and standardization only use rows inside each window, and FRED-MD releases are lagged by one month to match their publication dates.
+Point-in-time correctness is applied throughout. Missing values are forward-filled rather than imputed with future data, transformations and standardization only use rows inside each window, and FRED-MD and Fama-French months are only used when they become available.
 
 ## 2. Setup
-
-Requires Python 3.11+ (pinned versions of NumPy 2.4 and SciPy 1.17 do not support older versions).
 
 ```bash
 python -m venv .venv
@@ -28,10 +26,6 @@ python -m venv .venv
 
 pip install -r requirements.txt
 ```
-
-Dependencies (`requirements.txt`): `numpy`, `pandas`, `yfinance`, `matplotlib`, `scikit-learn`, `scipy`, `cvxpy`.
-
-The notebooks call `os.chdir('..')` in their first cell so that `src.*` imports and the `data/` and `models/` paths resolve from the repository root. Launch Jupyter from the repository root or from `notebooks/`.
 
 ## 3. Project Structure
 
@@ -50,16 +44,17 @@ The notebooks call `os.chdir('..')` in their first cell so that `src.*` imports 
 ├── notebooks/
 │   ├── 01_data_pipeline.ipynb         # Download, clean and inspect the datasets
 │   ├── 02_taa_regime_model.ipynb      # PCA + two-step k-means regime detection and analysis
-│   └── 03_regime_regression_mvo.ipynb # Regime-weighted Fama-French forecast + max-Sharpe backtest (in progress)
+│   └── 03_regime_regression_mvo.ipynb # Regime-weighted Fama-French expected excess returns + max-Sharpe backtest (in progress)
 ├── src/
 │   ├── data/
 │   │   ├── input.py                   # download_fred_md, download_etf_prices
 │   │   ├── process.py                 # load_fred_md, clean_fred_md, load_fama_french
-│   │   ├── transformations.py         # t-codes, standardization, monthly resampling, price alignment, align_to_release
+│   │   ├── transformations.py         # t-codes, standardization, monthly resampling, release_schedule, price_timeline, align_to_publication
 │   │   └── fred_md_groups.py          # The 8 FRED-MD variable groups (from the FRED-MD appendix)
 │   ├── model/
 │   │   ├── pca.py                     # StaticPCA, RollingPCA
-│   │   ├── kmeans.py                  # BaseKMeans, RollingKMeans, RollingPCAKMeans, RollingRegimeFactorModel
+│   │   ├── kmeans.py                  # BaseKMeans, RollingKMeans, RollingPCAKMeans
+│   │   ├── regime_factor.py           # RollingRegimeFactorModel
 │   │   ├── fama_french.py             # fit_factor_loadings, regime_factor_premia, expected_excess_returns
 │   │   └── time_splits.py             # sliding_window, expanding_window generators
 │   ├── evaluation/
@@ -131,8 +126,20 @@ daily = pd.read_csv("data/raw/etf_prices.csv", header=[0, 1], index_col=0, skipr
 
 - **Source**: [Kenneth R. French Data Library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html), Fama/French 5 Factors (2x3), monthly. Saved manually as `data/processed/fama_french_five_factor.csv`, with a `YYYYMM` date column and returns in percent.
 - **Loading**: `load_fama_french` converts the percentages to decimals and labels each row with the end of the month it covers (`202608` is 2026-08-31). This is the observation date, not the release date.
-- **Release timing**: a month's factors are published after its month-end, so `align_to_release` moves each row forward by `release_lag` month-ends. With the default of 1, the September factors are first usable at the 31 Oct close. Rows that move together, such as the factors and the ETF returns of the same month, stay paired.
+- **Release timing**: a month's factors are published after its month-end. With a release lag of 1, the September factors are first usable at the 31 Oct close. `align_to_publication` moves them to that date together with the macro row and ETF returns of the same month (Section 4.4).
 
-### 4.4 Aligning macro data to prices
+### 4.4 Aligning the model inputs
 
-A FRED-MD row labelled 1 August covers July and is released in mid-August, so it cannot be used at the July month-end close. `align_to_prices` shifts each FRED-MD label forward by one month-end (1 Jul → 31 Jul) and keeps only the dates present in both the panel and the price index. As a result, each release is first used on the earliest month-end at which it was actually available.
+Every dataset stays indexed by its **observation date** (the month-end of the month it measures) until the last step. Only `align_to_publication` moves dates, and the model does no date shifting or reindexing.
+
+1. **Load** the macro panel, the Fama-French factors and the daily prices. A FRED-MD row is labelled with the month it measures: the row labelled 1 July holds July data (in the 2026-09 vintage the April 2020 unemployment spike to 14.8% is in the 1 Apr 2020 row), so move it to its observation month-end with `+ pd.offsets.MonthEnd(0)` (1 Jul → 31 Jul). The factors are already labelled by observation month-end.
+2. **`release_schedule(macro_panel.index, release_lag)`** returns a frame indexed by `observation_date` with each month's `publication_date` (the month-end close at which it is known) and `decision_date` (the next open). July data is released in mid-August, so with `release_lag=1` the 31 Jul row is published at the 31 Aug close and traded at the 1 Sep open.
+    - The dates passed in only choose which months become rows. The timing comes from `release_lag` alone, so the macro and factor indexes give the same publication date for a shared month.
+    - Pass `macro_panel.index`: the macro panel must have no NaN rows, and the factors start earlier (1963). If the factors ever end before the macro panel, pass `macro_panel.index.intersection(factors.index)`, since the factors must have no NaN rows either.
+    - One schedule is shared by the macro panel, factors and returns. If the macro and factor release lags ever differ, use the larger one, because a month's row is only usable once both are published.
+3. **`price_timeline(daily)`** returns a frame indexed by `observation_date` (the month-end close) with each month's `close_price` and calendar-month `close_return`, and the `forward_return` from the next month-start open to the one after (the holding month after that close).
+4. **`align_to_publication(macro_panel, factors, close_returns, schedule)`** pairs the macro row, factors and close returns of the same month, so the factors are regressed on the same month's ETF returns. It then indexes all three by `publication_date`. The rows are the schedule's months, so the macro history before the first ETF price is kept, with NaN returns.
+
+`RollingRegimeFactorModel` requires the three frames to share this index and raises otherwise. Its results are dated by `publication_date`, and the `forward_return` of the `price_timeline` row with the same date is the realised holding-month return.
+
+With a release lag of 1, the forecast dated at the 28 Feb close sees January macro and factor data and holds March, so the regime probabilities are forecast `steps=2` months ahead.

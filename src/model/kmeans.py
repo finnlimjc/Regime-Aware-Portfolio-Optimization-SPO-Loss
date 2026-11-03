@@ -676,18 +676,27 @@ class RollingPCAKMeans(RollingKMeans):
     - n_init: number of k-means restarts per fit.
     - random_state: seed for k-means initialisation.
     - steps: number of months between the last month of the window and the month next_probabilities forecasts.
+    - winsorize: None leaves the panel as is. Else, it clips each column of the window's panel to its q and 1 - q quantiles (e.g. 0.05 clips at the 5th and 95th percentiles) before PCA.
+    Quantiles use the window's own rows only, so no information outside the window is used.
     """
     
-    def __init__(self, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1):
+    def __init__(self, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None, n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1, winsorize:float|None=None):
         self.n_components = n_components
         self.threshold = threshold
+        self.winsorize = winsorize
         super().__init__(window_type, window_size, n_regimes, n_init, random_state, None, steps)
     
     def _check_inputs(self) -> None:
         super()._check_inputs()
         StaticPCA(self.n_components, self.threshold) #raises on invalid PCA settings
+        if self.winsorize is not None and self.winsorize <= 0.0:
+            raise ValueError("winsorize must be None or a positive value.")
     
     def _window_values(self, data:pd.DataFrame, window_rows:np.ndarray) -> np.ndarray:
         """PCA scores of every row of the window, from a PCA fitted on that window only, shape (n_months, n_components)."""
-        pca = StaticPCA(self.n_components, self.threshold).fit(data.iloc[window_rows])
+        window = data.iloc[window_rows]
+        if self.winsorize is not None:
+            window = window.clip(lower=window.quantile(self.winsorize), upper=window.quantile(1.0 - self.winsorize), axis=1)
+        
+        pca = StaticPCA(self.n_components, self.threshold).fit(window)
         return pca.fitted_data.to_numpy(dtype=np.float64)
