@@ -238,7 +238,7 @@ class RollingRegimeFactorModel(RollingRegimePremia):
     
     At each window end date t, using only the rows dated up to t:
     1. Time-series OLS of each asset's return on the same month's factors: r_i,m = a_i + beta_i' f_m + e_i,m.
-    The risk-free rate is not subtracted: rf_m is common to every asset, so it shifts every a_i and beta_i by the same amount and every forecast by the same value, which leaves the fully invested mean-variance weights unchanged.
+    The risk-free rate is not subtracted: rf_m is common to every asset, so it shifts every a_i and beta_i by the same amount and every forecast by the same value, which leaves the mean-variance weights unchanged only while the budget max_total_weight binds (fully invested), as a common shift changes the amount held versus cash otherwise.
     2. Regime factor premia: E[f | k] is the mean factor return over the months up to t that the window labels as regime k, optionally exponentially weighted (premia_span or premia_halflife).
     Regimes with fewer than min_regime_months labelled months use the pooled mean over all labelled months.
     3. Regime-weighted expected return: mu_i = beta_i' sum_k P_k(t+steps) E[f | k], plus a_i when include_alpha is True.
