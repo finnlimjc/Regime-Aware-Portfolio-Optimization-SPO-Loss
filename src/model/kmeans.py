@@ -173,6 +173,11 @@ class BaseKMeans:
         self._labels = None
         self._probabilities = None
     
+    @property
+    def n_regimes_with_outlier(self) -> int:
+        """Number of regimes including the outlier Regime 0."""
+        return self.n_regimes + 1
+    
     def _check_inputs(self) -> None:
         if self.n_regimes < 2:
             raise ValueError("n_regimes must be at least 2")
@@ -446,7 +451,7 @@ class RollingKMeans(BaseKMeans):
         window_rows = self._last_window(len(data))
         dates = data.index[window_rows]
         values = self._window_values(data, window_rows)
-        n_states = self.n_regimes + 1
+        n_states = self.n_regimes_with_outlier
         
         # Two-step clustering of the window, with regime ids carried over from the previous fit
         if self._window_labels is None:
@@ -491,7 +496,7 @@ class RollingKMeans(BaseKMeans):
         # Preallocate arrays for every window end date
         dates = data.index
         n_dates = len(dates)
-        n_states = self.n_regimes + 1
+        n_states = self.n_regimes_with_outlier
         labels = np.full(n_dates, -1, dtype=np.int64)
         probabilities = np.full((n_dates, n_states), np.nan, dtype=np.float64)
         next_probabilities = np.full((n_dates, n_states), np.nan, dtype=np.float64)
