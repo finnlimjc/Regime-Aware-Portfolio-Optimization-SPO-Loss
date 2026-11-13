@@ -171,16 +171,49 @@ def price_timeline(daily:pd.DataFrame) -> pd.DataFrame:
     
     return timeline
 
+def trade_timeline(daily:pd.DataFrame) -> pd.DataFrame:
+    """
+    One-shot trade table with one row per monthly trade, indexed by decision_date, the month start whose first open fills the trade (e.g. 2026-03-01).
+    A trade is decided on the information published by the close before decision_date (to_decision_dates), filled at its first open and closed at the
+    first open of the next month, when the next trade is filled. Its holding_return is therefore only known after the next decision, on the row after next.
+    
+    Inputs:
+    - daily: daily OHLC prices with the field in the first column level and the ticker in the second.
+    
+    Outputs:
+    - Frame with (field, ticker) columns, shown for the 1 Mar row:
+        - fill_price: first March open.
+        - exit_price: first April open.
+        - holding_return: first March open to first April open, NaN on the last row while the trade is open.
+    """
+    fill_price = month_start_open(daily)
+    exit_price = fill_price.shift(-1)
+    holding_return = exit_price / fill_price - 1.0
+    
+    columns = {"fill_price":fill_price, "exit_price":exit_price, "holding_return":holding_return}
+    timeline = pd.concat(columns, axis=1)
+    timeline.index.name = "decision_date"
+    
+    return timeline
+
+def to_decision_dates(frame:pd.DataFrame) -> pd.DataFrame:
+    """Re-index a frame dated by month-end publication close to the decision_date of release_schedule, the next day's open (28 Feb -> 1 Mar)."""
+    if not frame.index.is_month_end.all():
+        raise ValueError("frame must be indexed by month-end dates")
+    decision_dates = pd.DatetimeIndex(frame.index + pd.offsets.Day(1), name="decision_date")
+    return frame.set_axis(decision_dates)
+
 def select_backtest_dates(forecast_dates:pd.DatetimeIndex, covariance_dates:pd.DatetimeIndex, forward_returns:pd.DataFrame, start:str|None=None) -> pd.DatetimeIndex:
     """
     Forecast dates that can be traded and scored: with a covariance, a finished holding month and, optionally, on or after start.
-
+    All three inputs share one dating: publication dates with price_timeline, or decision dates (to_decision_dates) with trade_timeline.
+    
     Inputs:
-    - forecast_dates: publication dates with an expected return.
+    - forecast_dates: dates with an expected return.
     - covariance_dates: dates with a covariance estimated on a full window.
-    - forward_returns: forward_return of price_timeline. A forecast dated t is scored on the row at t, so dates after the last complete row have no realised return yet.
+    - forward_returns: forward_return of price_timeline or holding_return of trade_timeline. A forecast dated t is scored on the row at t, so dates after the last complete row have no realised return yet.
     - start: first date to keep, e.g. BACKTEST_START. None keeps every date.
-
+    
     Outputs:
     - Backtest dates, a subset of forecast_dates.
     """
@@ -188,5 +221,5 @@ def select_backtest_dates(forecast_dates:pd.DatetimeIndex, covariance_dates:pd.D
     is_backtest = (forecast_dates <= last_realised) & forecast_dates.isin(covariance_dates)
     if start is not None:
         is_backtest &= forecast_dates >= start
-
+    
     return forecast_dates[is_backtest]
