@@ -60,6 +60,20 @@ def clean_fred_md(raw_path:str, remove_group_six:bool=True,data_path:str=None, t
     
     return data
 
+def load_usrec(path:str) -> pd.Series:
+    """
+    Load the raw USREC csv into a month-start indexed recession indicator, matching the FRED-MD date convention.
+    
+    Inputs:
+    - path: raw csv written by src.data.input.download_usrec.
+    
+    Outputs:
+    - bool series named USREC, True in recession months and False otherwise.
+    """
+    raw = pd.read_csv(path)
+    raw.index = pd.DatetimeIndex(pd.to_datetime(raw["observation_date"], format="%Y-%m-%d"), name="date")
+    return raw["USREC"].astype("bool")
+
 def load_fama_french(path:str) -> pd.DataFrame:
     """
     Load the monthly Fama-French five-factor csv into a month-end indexed frame of decimal returns.
