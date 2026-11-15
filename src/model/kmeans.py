@@ -312,7 +312,15 @@ class BaseKMeans:
     
     @property
     def labels(self) -> pd.Series:
-        """Regime of each fitted month (-1 where no fit is available)."""
+        """
+        Regime of each month, as known at that month.
+        After backtest, each month holds the label from the window ending on it (the last month of that window), so labels are point-in-time and never revised by later windows.
+        Earlier months of a window are relabelled by that window but only used to carry regime ids across windows (see window_labels).
+        After fit, every month of the latest window holds its label from that single fit.
+        
+        Outputs:
+        - Regime id per month, 0 for outliers and 1..n_regimes for the spherical regimes. -1 where no window ended, e.g. the first window_size - 1 months after backtest.
+        """
         self._check_fitted()
         return self._labels
     
