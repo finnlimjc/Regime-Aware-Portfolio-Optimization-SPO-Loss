@@ -441,6 +441,22 @@ def seed_stability(seed_labels:pd.DataFrame, reference_seed:int, indicator:pd.Se
     count_frame = pd.DataFrame(counts, index=seeds, columns=count_columns, dtype="int64")
     return pd.concat([metric_frame, count_frame], axis=1)
 
+def seed_stability_summary(stability_by_k:dict[int,pd.DataFrame], metric_columns:list[str]) -> pd.DataFrame:
+    """
+    Summarise seed_stability metrics per k as mean, std, min, 25%, 50%, 75% and max over the seeds.
+
+    Inputs:
+    - stability_by_k: seed_stability output per number of regimes, keyed by k, e.g. {5: stability_k5, 3: stability_k3}. Each frame has one row per seed.
+    - metric_columns: metrics to summarise, e.g. ["adjusted_rand", "label_agreement"]. Other columns, such as the regime month counts, are ignored.
+
+    Outputs:
+    - Frame with one row per (metric, k) pair, metric as the outer index level and k as the inner one, with columns mean, std, min, 25%, 50%, 75%, max.
+    """
+    summaries = {n_regimes:stability[metric_columns].describe().T for n_regimes, stability in stability_by_k.items()}
+    summary = pd.concat(summaries, names=["k", "metric"])
+    summary = summary.swaplevel().sort_index(level="metric", sort_remaining=False)
+    return summary[["mean", "std", "min", "25%", "50%", "75%", "max"]]
+
 def regime_seed_agreement(seed_labels:pd.DataFrame, reference_seed:int) -> pd.DataFrame:
     """
     For each regime of the reference run, how often the other seeds put its months in the same aligned regime.
