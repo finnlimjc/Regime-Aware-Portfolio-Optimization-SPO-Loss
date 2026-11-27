@@ -1,13 +1,13 @@
 import numpy as np
 
-def fit_factor_loadings(factor_returns:np.ndarray, asset_returns:np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def fit_factor_loadings(factor_returns:np.ndarray, excess_returns:np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
-    Time-series OLS of each asset's return on the same month's factor returns, all assets in one solve.
+    Time-series OLS of each asset's excess return (return minus the risk-free rate) on the same month's factor returns, all assets in one solve.
     The intercept is always fitted so the betas are not biased by forcing the regression through the origin.
     
     Inputs:
     - factor_returns: shape (n_months, n_factors).
-    - asset_returns: shape (n_months, n_assets).
+    - excess_returns: shape (n_months, n_assets).
     
     Outputs:
     - alphas: intercept of each asset, shape (n_assets,).
@@ -15,7 +15,7 @@ def fit_factor_loadings(factor_returns:np.ndarray, asset_returns:np.ndarray) -> 
     """
     intercept = np.ones((len(factor_returns), 1), dtype=np.float64)
     design = np.hstack((intercept, factor_returns))
-    coefficients = np.linalg.lstsq(design, asset_returns, rcond=None)[0]
+    coefficients = np.linalg.lstsq(design, excess_returns, rcond=None)[0]
     return coefficients[0], coefficients[1:].T
 
 def regime_factor_premia(factor_returns:np.ndarray, month_regimes:np.ndarray, n_states:int, min_months:int, decay:float=1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

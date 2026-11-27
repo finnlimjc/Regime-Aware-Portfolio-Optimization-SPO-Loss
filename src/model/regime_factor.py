@@ -232,23 +232,25 @@ class RollingRegimePremia(RollingPCAKMeans):
 
 class RollingRegimeFactorModel(RollingRegimePremia):
     """
-    Point-in-time per-window PCA, two-step k-means and regime premia (as in RollingRegimePremia), followed by a regime-weighted Fama-French expected return of each asset over the holding month, all on the same window.
+    Point-in-time per-window PCA, two-step k-means and regime premia (as in RollingRegimePremia), followed by a regime-weighted Fama-French expected excess return of each asset over the holding month, all on the same window.
     The model does no date shifting or reindexing. The macro panel, factors and asset returns must share one publication_date index (from align_to_publication),
     so each row holds one observation month: the regime label of the macro row at t is matched with the factors and asset returns at t, and results are dated by t.
     
     At each window end date t, using only the rows dated up to t:
-    1. Time-series OLS of each asset's return on the same month's factors: r_i,m = a_i + beta_i' f_m + e_i,m.
-    The risk-free rate is not subtracted: rf_m is common to every asset, so it shifts every a_i and beta_i by the same amount and every forecast by the same value, which leaves the mean-variance weights unchanged only while the budget max_total_weight binds (fully invested), as a common shift changes the amount held versus cash otherwise.
+    1. Time-series OLS of each asset's excess return on the same month's factors: r_i,m - rf_m = a_i + beta_i' f_m + e_i,m.
+    The risk-free rate is subtracted because the factors are themselves excess returns (market_risk_premium is Mkt - RF), so the betas are the standard Fama-French loadings.
+    The forecast mu_i is therefore an expected excess return, while cash earns zero in the mean-variance problem.
     2. Regime factor premia: E[f | k] is the mean factor return over the months up to t that the window labels as regime k, optionally exponentially weighted (premia_span or premia_halflife).
     Regimes with fewer than min_regime_months labelled months use the pooled mean over all labelled months.
-    3. Regime-weighted expected return: mu_i = beta_i' sum_k P_k(t+steps) E[f | k], plus a_i when include_alpha is True.
+    3. Regime-weighted expected excess return: mu_i = beta_i' sum_k P_k(t+steps) E[f | k], plus a_i when include_alpha is True.
     Only the regime probabilities are projected forward (through the transition matrix); the betas and premia are historical estimates assumed to be stable until the end of the holding month.
     With a release lag of 1, the 28 Feb decision sees Jan macro and factors and holds March, so steps=2.
     Window end dates with fewer than min_regression_months complete months of asset returns have neither a regression nor premia.
     
     Inputs:
     - factor_names: factor columns of the Fama-French frame to regress on.
-    - include_alpha: whether to add the fitted intercept to the expected return. Default False.
+    - risk_free: risk-free rate column of the Fama-French frame, subtracted from the asset returns. Default "rf".
+    - include_alpha: whether to add the fitted intercept to the expected excess return. Default False.
     - min_regime_months: regimes with fewer labelled factor months use the mean over all labelled months.
     - min_regression_months: minimum number of months up to the window end date with every asset return present to fit the regression. Earlier window end dates are left as NaN.
     - premia_span: span of an exponentially weighted regime premium, alpha = 2 / (span + 1). Mutually exclusive with premia_halflife. Puts majority of the weight on the last 48 months.
@@ -264,9 +266,10 @@ class RollingRegimeFactorModel(RollingRegimePremia):
     - winsorize: None leaves the macro panel as is. A value q in (0, 0.5) clips each macro column of the window to its q and 1 - q quantiles (e.g. 0.05) before standardizing and PCA.
     """
     
-    def __init__(self, factor_names:list[str], include_alpha:bool=False, min_regime_months:int=12, min_regression_months:int=48,
+    def __init__(self, factor_names:list[str], risk_free:str="rf", include_alpha:bool=False, min_regime_months:int=12, min_regression_months:int=48,
                  premia_span:float|None=None, premia_halflife:float|None=None, window_type:str="expanding", window_size:int=48, n_components:int|None=None, threshold:float|None=None,
                  n_regimes:int=5, n_init:int=10, random_state:int=0, steps:int=1, winsorize:float|None=None):
+        self.risk_free = risk_free
         self.include_alpha = include_alpha
         self.min_regression_months = min_regression_months
         super().__init__(factor_names, min_regime_months, premia_span, premia_halflife, window_type, window_size, n_components, threshold, n_regimes, n_init, random_state, steps, winsorize)
@@ -278,17 +281,19 @@ class RollingRegimeFactorModel(RollingRegimePremia):
     
     def _load_asset_data(self, data:pd.DataFrame, factors:pd.DataFrame, asset_returns:pd.DataFrame) -> None:
         """
-        Check that the inputs are aligned and keep the factors and asset returns as arrays with their dates, so each window only reads the rows dated up to its end date.
+        Check that the inputs are aligned and keep the factors and excess asset returns as arrays with their dates, so each window only reads the rows dated up to its end date.
         
         Inputs:
         - data: macro panel indexed by publication_date.
-        - factors: Fama-French frame with the same index as data, with the factor_names columns. Must contain no NaN values.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
         - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data. NaN before an asset's first return.
         """
         if not asset_returns.index.equals(data.index):
             raise ValueError("data, factors and asset_returns must share the same index, e.g. from align_to_publication")
+        if factors[self.risk_free].isna().any():
+            raise ValueError("factors must contain no NaN values")
         self._load_factor_data(data, factors)
-        self._asset_returns = asset_returns.to_numpy(dtype=np.float64)
+        self._excess_returns = asset_returns.sub(factors[self.risk_free], axis=0).to_numpy(dtype=np.float64)
         self._assets = asset_returns.columns
     
     def _allocate_results(self, n_rows:int) -> None:
@@ -322,7 +327,7 @@ class RollingRegimeFactorModel(RollingRegimePremia):
     
     def _on_window(self, row:int, window_dates:pd.DatetimeIndex, window_labels:np.ndarray, next_probabilities:np.ndarray) -> None:
         """
-        Fit the factor model and regime premia on the factor rows dated up to the window end date and store the regime-weighted expected return at row.
+        Fit the factor model and regime premia on the factor rows dated up to the window end date and store the regime-weighted expected excess return at row.
         Rows with fewer than min_regression_months complete months of asset returns are left as NaN.
         
         Inputs:
@@ -334,13 +339,13 @@ class RollingRegimeFactorModel(RollingRegimePremia):
         # Filter and check that the minimum number of observations is met within the current window
         n_known = self._known_rows(window_dates)
         factor_values = self._factor_values[:n_known]
-        asset_returns = self._asset_returns[:n_known]
-        has_returns = ~np.isnan(asset_returns).any(axis=1)
+        excess_returns = self._excess_returns[:n_known]
+        has_returns = ~np.isnan(excess_returns).any(axis=1)
         if has_returns.sum() < self.min_regression_months:
             return
         
         super()._on_window(row, window_dates, window_labels, next_probabilities)
-        alphas, betas = fit_factor_loadings(factor_values[has_returns], asset_returns[has_returns])
+        alphas, betas = fit_factor_loadings(factor_values[has_returns], excess_returns[has_returns])
         self._alphas[row] = alphas
         self._betas[row] = betas
         self._expected_returns[row] = regime_expected_returns(alphas, betas, self._factor_premia[row], next_probabilities, self.include_alpha)
@@ -352,7 +357,7 @@ class RollingRegimeFactorModel(RollingRegimePremia):
         
         Inputs:
         - data: tcode-transformed macro panel indexed by publication_date (FRED-MD July data -> 31 Aug), e.g. from align_to_publication. Must contain no NaN values.
-        - factors: Fama-French frame with the same index as data, with the factor_names columns. Must contain no NaN values.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
         - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data.
         
         Outputs:
@@ -371,7 +376,7 @@ class RollingRegimeFactorModel(RollingRegimePremia):
         
         Inputs:
         - data: tcode-transformed macro panel indexed by publication_date (FRED-MD July data -> 31 Aug), e.g. from align_to_publication. Must contain no NaN values.
-        - factors: Fama-French frame with the same index as data, with the factor_names columns. Must contain no NaN values.
+        - factors: Fama-French frame with the same index as data, with the factor_names and risk_free columns. Must contain no NaN values.
         - asset_returns: calendar-month close-to-close returns of each asset, with the same index as data.
         
         Outputs:
@@ -386,6 +391,6 @@ class RollingRegimeFactorModel(RollingRegimePremia):
     
     @property
     def asset_results(self) -> pd.DataFrame:
-        """One row per window end date and asset with a fitted factor model: expected_return (regime-weighted expected return over the holding month), alpha (included in expected_return only when include_alpha is True) and the beta on each factor."""
+        """One row per window end date and asset with a fitted factor model: expected_return (regime-weighted expected excess return over the holding month), alpha (included in expected_return only when include_alpha is True) and the beta on each factor."""
         self._check_fitted()
         return self._asset_results
