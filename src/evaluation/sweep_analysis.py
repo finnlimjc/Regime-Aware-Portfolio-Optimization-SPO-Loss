@@ -1,0 +1,270 @@
+import warnings
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+
+from src.evaluation.performance import performance_summary
+
+DIVERGING_COLORS = ["#e34948", "#f0efec", "#2a78d6"] #red (worse) -> neutral gray -> blue (better)
+
+def _is_successful(permutation:int, weights:object) -> bool:
+    """True if weights is a DataFrame. Otherwise warn that this permutation is skipped, showing weights (the error message from run_sweep), and return False."""
+    is_successful = isinstance(weights, pd.DataFrame)
+    if not is_successful:
+        warnings.warn(f"Permutation {permutation} failed and is skipped: {weights}", stacklevel=3) #point at the caller of the public function
+    
+    return is_successful
+
+def net_returns(weights:pd.DataFrame, realised:pd.DataFrame, cost:float) -> pd.Series:
+    """
+    Portfolio return net of a fixed cost per unit of turnover, on the dates of weights and used after backtest is completed (post-backtest adjustment).
+    
+    Inputs:
+    - weights: decision weights indexed by decision date, one column per asset, without NaN rows.
+    - realised: holding return of each trade on the same dates and columns.
+    - cost: charge per unit of turnover, e.g. 0.001 for 10 bp.
+    
+    Outputs:
+    - Net return at each date of weights.
+    """
+    gross = (weights * realised.loc[weights.index]).sum(axis=1)
+    turnover = weights.diff().abs().sum(axis=1) #first row diff is NaN, which sum treats as 0
+    turnover_cost = turnover * cost
+    return gross - turnover_cost
+
+def common_report_dates(weights_list:list[pd.DataFrame], start:str|None=None) -> pd.DatetimeIndex:
+    """
+    Decision dates at which every successful permutation has trained weights, so a sweep is scored on the same dates for all of them.
+    A row is trained when it has no NaN in any column, so dates before a model is trained (e.g. before SPO+ has enough samples) are dropped.
+    
+    Inputs:
+    - weights_list: one entry per permutation in grid row order. A successful permutation is a DataFrame indexed by decision date with one column per asset.
+    A failed permutation is any other object (the error message from run_sweep) and is skipped with a warning. The first successful entry sets the starting index.
+    - start: earliest date to keep, inclusive, compared against the index, e.g. "2020-04-30". None keeps every common date.
+    
+    Outputs:
+    - DatetimeIndex of the common trained dates, in the index order of the first successful permutation, filtered to dates >= start.
+    Example: permutation A is trained on 2020-01-31 to 2020-06-30, permutation B on 2020-03-31 to 2020-12-31, plus one failed entry, and start="2020-04-30".
+    The result is 2020-04-30, 2020-05-31 and 2020-06-30. Raises IndexError when no permutation succeeded.
+    """
+    dates = None
+    for permutation, weights in enumerate(weights_list):
+        if not _is_successful(permutation, weights):
+            continue
+        
+        if dates is None:
+            dates = weights.index
+        
+        trained = weights.index[weights.notna().all(axis=1)]
+        dates = dates.intersection(trained)
+    
+    if dates is None:
+        raise IndexError("No permutation succeeded, so there are no report dates.")
+    
+    if start is not None:
+        dates = dates[dates >= start]
+    
+    return dates
+
+def sweep_performance(grid:pd.DataFrame, weights_list:list[pd.DataFrame], realised:pd.DataFrame, report_dates:pd.DatetimeIndex, cost:float) -> pd.DataFrame:
+    """
+    Net performance of every permutation of a sweep over the same report dates.
+    
+    Inputs:
+    - grid: permutations from make_grid.
+    - weights_list: weights of each permutation in grid row order, or a non-DataFrame (the error message from run_sweep) for a failed permutation.
+    - realised: holding return of each trade indexed by decision date.
+    - report_dates: dates to score on, e.g. from common_report_dates.
+    - cost: charge per unit of turnover, as in net_returns.
+    
+    Outputs:
+    - grid with the performance_summary columns of the net returns and the average monthly turnover appended. Failed permutations are NaN and raise a warning.
+    """
+    n_permutations = len(grid)
+    returns = np.full((len(report_dates), n_permutations), np.nan, dtype=np.float64)
+    turnover = np.full(n_permutations, np.nan, dtype=np.float64)
+    
+    for permutation, weights in enumerate(weights_list):
+        if not _is_successful(permutation, weights):
+            continue
+        
+        report_weights = weights.loc[report_dates]
+        returns[:, permutation] = net_returns(report_weights, realised, cost).to_numpy(dtype=np.float64)
+        turnover[permutation] = report_weights.diff().abs().sum(axis=1).iloc[1:].mean()
+    
+    summary = performance_summary(pd.DataFrame(returns, index=report_dates, columns=grid.index, dtype="float64"))
+    summary["Avg monthly turnover"] = turnover
+    return pd.concat([grid, summary], axis=1)
+
+def _neighbour_permutation_idxs_after(positions:np.ndarray, permutation:int, n_steps:int) -> np.ndarray:
+    """Indices of the permutations after permutation whose axis positions are all within n_steps of its own."""
+    positions_after = positions[permutation + 1:]
+    largest_gap = np.abs(positions_after - positions[permutation]).max(axis=1)
+    is_neighbour = largest_gap <= n_steps
+    neighbour_idxs_in_positions_after = np.flatnonzero(is_neighbour)
+    neighbour_permutation_idxs = neighbour_idxs_in_positions_after + permutation + 1
+    return neighbour_permutation_idxs
+
+def neighbour_pairs(grid:pd.DataFrame, axes:dict[str, list], n_steps:int=1) -> np.ndarray:
+    """
+    After a parameter sweep you have a score for every permutation, such as net Sharpe. 
+    The best score alone can mislead, because one permutation can do well by luck.
+    This finds which permutations are each other's close alternatives, 
+    meaning they are at most n_steps positions apart on every parameter, diagonals included.
+    
+    Inputs:
+    - grid: permutations from make_grid, one row per permutation and one column per axis. 
+    A permutation index is its row number in grid, counted from 0 (0..n-1), not its index label.
+    - axes:  e.g. {"premia_span": [12, 24, None], "premia_halflife": [6, 12, None]}.
+    Every grid value must appear in its axis list (matched by identity or equality, so None works), otherwise ValueError is raised.
+    - n_steps: largest difference in axis position between neighbours on any one axis.
+    
+    Outputs:
+    - Pairs of permutation indices, shape (n_pairs, 2), lower index first, ordered by the lower index and then by the higher one.
+    Example: the axes above with exclude=premia_exclusive give the grid rows 0 (12, None), 1 (24, None), 2 (None, 6), 3 (None, 12), 4 (None, None) as (span, halflife).
+    With n_steps=1 the result is [[0, 1], [1, 3], [1, 4], [2, 3], [3, 4]], where index 0 starts from the first eligible pair, span 12 and halflife None not span=12 and halflife=6.
+    """
+    n_permutations = len(grid)
+    positions = np.empty((n_permutations, len(axes)), dtype=np.int64)
+    for axis_idx, (name, axis_values) in enumerate(axes.items()):
+        for permutation, value in enumerate(grid[name]):
+            positions[permutation, axis_idx] = axis_values.index(value)
+    
+    # Compare each permutation with the permutations after it only, so each pair is found once
+    neighbour_permutation_idxs_after_each_permutation = [_neighbour_permutation_idxs_after(positions, permutation, n_steps) for permutation in range(n_permutations)]
+    n_neighbours_after_each_permutation = np.array([len(permutation_idxs) for permutation_idxs in neighbour_permutation_idxs_after_each_permutation], dtype=np.int64)
+    lower_permutation_idxs_of_pairs = np.repeat(np.arange(n_permutations), n_neighbours_after_each_permutation)
+    upper_permutation_idxs_of_pairs = np.concatenate(neighbour_permutation_idxs_after_each_permutation)
+    pairs_of_permutation_idxs = np.column_stack([lower_permutation_idxs_of_pairs, upper_permutation_idxs_of_pairs])
+    return pairs_of_permutation_idxs
+
+def _neighbour_lists(pairs:np.ndarray, n_permutations:int) -> list[np.ndarray]:
+    """Neighbour row positions of each permutation, from pairs listed once."""
+    both_ways = np.concatenate([pairs, pairs[:, ::-1]], axis=0)
+    return [both_ways[both_ways[:, 0] == permutation, 1] for permutation in range(n_permutations)]
+
+def neighbour_stability(scores:pd.Series, pairs:np.ndarray, k:float=2.0) -> pd.DataFrame:
+    """
+    How much a score changes between each permutation and its grid neighbours, to find stable regions rather than isolated peaks.
+    NaN scores (failed permutations) are ignored as neighbours.
+    
+    Inputs:
+    - scores: one score per permutation in grid row order, higher is better, e.g. the Sharpe column of sweep_performance.
+    - pairs: neighbour pairs from neighbour_pairs.
+    - k: weight of the dispersion penalty in plateau_score, default set to 2.0.
+    
+    Outputs:
+    - One row per permutation with score, n_neighbours, the neighbour mean, std, min, 25th, 50th and 75th percentiles and max,
+    and plateau_score (mean of the permutation and its neighbours minus k times their std). A high plateau_score marks a permutation in a good and flat region.
+    """
+    values = scores.to_numpy(dtype=np.float64)
+    n_permutations = len(values)
+    neighbours = _neighbour_lists(pairs, n_permutations)
+    PERCENTILES = [25, 50, 75]
+    columns = ["n_neighbours", "neighbour_mean", "neighbour_std", "neighbour_min", "neighbour_p25", "neighbour_p50", "neighbour_p75", "neighbour_max", "plateau_score"]
+    stats = np.full((n_permutations, len(columns)), np.nan, dtype=np.float64)
+    for permutation in range(n_permutations):
+        neighbour_scores = values[neighbours[permutation]]
+        neighbour_scores = neighbour_scores[~np.isnan(neighbour_scores)]
+        stats[permutation, 0] = len(neighbour_scores)
+        if len(neighbour_scores) == 0 or np.isnan(values[permutation]):
+            continue
+        
+        region = np.append(neighbour_scores, values[permutation])
+        stats[permutation, 1] = neighbour_scores.mean()
+        stats[permutation, 2] = neighbour_scores.std(ddof=1)
+        stats[permutation, 3] = neighbour_scores.min()
+        stats[permutation, 4:7] = np.percentile(neighbour_scores, PERCENTILES)
+        stats[permutation, 7] = neighbour_scores.max()
+        stats[permutation, 8] = region.mean() - k*region.std(ddof=1)
+    
+    stability = pd.DataFrame(stats, index=scores.index, columns=columns, dtype="float64")
+    stability.insert(0, "score", values)
+    return stability
+
+def neighbour_weight_distance(weights_list:list, pairs:np.ndarray, report_dates:pd.DatetimeIndex) -> pd.Series:
+    """
+    How much the decisions change between each permutation and its grid neighbours: the mean over neighbours of the time-averaged L1 distance between their weights.
+    0 means the neighbours hold the same portfolio; 2 means fully different long-only portfolios.
+    
+    Inputs:
+    - weights_list: weights of each permutation in grid row order, or a non-DataFrame for a failed permutation (its pairs are ignored with a warning).
+    - pairs: neighbour pairs from neighbour_pairs.
+    - report_dates: dates to compare the weights on.
+    
+    Outputs:
+    - Mean neighbour weight distance of each permutation, NaN without a successful neighbour.
+    """
+    n_permutations = len(weights_list)
+    n_pairs = len(pairs)
+    distances = np.full(n_pairs, np.nan, dtype=np.float64)
+    for pair_idx, (first, second) in enumerate(pairs):
+        is_first_successful = _is_successful(first, weights_list[first])
+        is_second_successful = _is_successful(second, weights_list[second]) #checked separately so both failures are warned
+        if not (is_first_successful and is_second_successful):
+            continue
+        
+        first_weights = weights_list[first].loc[report_dates].to_numpy(dtype=np.float64)
+        second_weights = weights_list[second].loc[report_dates].to_numpy(dtype=np.float64)
+        distances[pair_idx] = np.abs(first_weights - second_weights).sum(axis=1).mean()
+    
+    # Each pair's distance counts towards both of its permutations
+    distances_by_lower_permutation = pd.DataFrame({"permutation_idx": pairs[:, 0], "distance": distances}, dtype="float64")
+    distances_by_upper_permutation = pd.DataFrame({"permutation_idx": pairs[:, 1], "distance": distances}, dtype="float64")
+    distances_by_either_permutation = pd.concat([distances_by_lower_permutation, distances_by_upper_permutation])
+    
+    mean_distance_of_paired_permutations = distances_by_either_permutation.groupby("permutation_idx")["distance"].mean()
+    mean_distance = mean_distance_of_paired_permutations.reindex(range(n_permutations)) #NaN for permutations in no pair
+    return mean_distance.rename("neighbour_weight_distance").rename_axis(None) #drop the groupby key as the index name
+
+def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|None=None, aggregate:str="mean") -> plt.Figure:
+    """
+    Heatmap of a sweep score over two axes, to see whether good values form a flat region or sit next to much worse ones.
+    The colour scale diverges from the median shown, so red cells are below it and blue cells above.
+    
+    Inputs:
+    - table: sweep_performance output (or any frame with the grid columns and value).
+    - x, y: grid columns for the heatmap columns and rows, in the order they appear in table (the axes order).
+    - value: column to show, e.g. "Sharpe".
+    - fixed: {column: value} kept fixed, e.g. {"include_alpha": True}. None keeps every row.
+    - aggregate: how the remaining axes are combined in each cell, e.g. "mean", "min" (worst case) or "max".
+    
+    Outputs:
+    - Figure of value against x and y, with each cell annotated.
+    """
+    rows = table
+    if fixed is not None:
+        for column, fixed_value in fixed.items():
+            rows = rows[rows[column].map(lambda cell: cell is fixed_value or cell == fixed_value)]
+    
+    x_labels = rows[x].map(str).astype("object")
+    y_labels = rows[y].map(str).astype("object")
+    cells = rows[value].groupby([y_labels, x_labels], sort=False).agg(aggregate).unstack()
+    cells = cells.reindex(index=pd.unique(y_labels), columns=pd.unique(x_labels))
+    values = cells.to_numpy(dtype=np.float64)
+    
+    centre = np.nanmedian(values)
+    spread = max(np.nanmax(np.abs(values - centre)), 1e-12) #equal arms so the colour step means the same above and below the median
+    norm = TwoSlopeNorm(vcenter=centre, vmin=centre - spread, vmax=centre + spread)
+    cmap = LinearSegmentedColormap.from_list("sweep_diverging", DIVERGING_COLORS)
+    
+    fig, ax = plt.subplots(figsize=(1.4 * values.shape[1] + 3, 0.6 * values.shape[0] + 2))
+    image = ax.imshow(values, cmap=cmap, norm=norm, aspect="auto")
+    n_rows, n_cols = values.shape
+    for row in range(n_rows):
+        for col in range(n_cols):
+            if not np.isnan(values[row, col]):
+                ax.text(col, row, f"{values[row, col]:.3f}", ha="center", va="center", color="#222222", fontsize=9)
+    
+    ax.set_xticks(np.arange(n_cols), labels=cells.columns)
+    ax.set_yticks(np.arange(n_rows), labels=cells.index)
+    ax.set_xlabel(x)
+    ax.set_ylabel(y)
+    fixed_text = "" if fixed is None else "\n" + ", ".join(f"{column}={fixed_value}" for column, fixed_value in fixed.items())
+    ax.set_title(f"{value} ({aggregate} over other axes){fixed_text}")
+    fig.colorbar(image, ax=ax, label=value)
+    plt.tight_layout()
+    
+    return fig
