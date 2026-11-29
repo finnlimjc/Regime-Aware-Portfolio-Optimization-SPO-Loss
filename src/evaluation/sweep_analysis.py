@@ -3,11 +3,13 @@ import warnings
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import plotly.graph_objects as go
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 
 from src.evaluation.performance import performance_summary
 
 DIVERGING_COLORS = ["#e34948", "#f0efec", "#2a78d6"] #red (worse) -> neutral gray -> blue (better)
+SCATTER_COLOR = "#257de0"
 
 def _is_successful(permutation:int, weights:object) -> bool:
     """True if weights is a DataFrame. Otherwise warn that this permutation is skipped, showing weights (the error message from run_sweep), and return False."""
@@ -219,10 +221,10 @@ def neighbour_weight_distance(weights_list:list, pairs:np.ndarray, report_dates:
     mean_distance = mean_distance_of_paired_permutations.reindex(range(n_permutations)) #NaN for permutations in no pair
     return mean_distance.rename("neighbour_weight_distance").rename_axis(None) #drop the groupby key as the index name
 
-def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|None=None, aggregate:str="mean") -> plt.Figure:
+def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|None=None, aggregate:str="mean", is_higher_better:bool=True) -> plt.Figure:
     """
     Heatmap of a sweep score over two axes, to see whether good values form a flat region or sit next to much worse ones.
-    The colour scale diverges from the median shown, so red cells are below it and blue cells above.
+    The colour scale diverges from the median shown, so blue cells are better than it and red cells worse.
     
     Inputs:
     - table: sweep_performance output (or any frame with the grid columns and value).
@@ -230,7 +232,8 @@ def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|N
     - value: column to show, e.g. "Sharpe".
     - fixed: {column: value} kept fixed, e.g. {"include_alpha": True}. None keeps every row.
     - aggregate: how the remaining axes are combined in each cell, e.g. "mean", "min" (worst case) or "max".
-    
+    - is_higher_better: whether a higher value is better (Sharpe) and shown blue. False shows lower values blue, e.g. for "neighbour_weight_distance".
+
     Outputs:
     - Figure of value against x and y, with each cell annotated.
     """
@@ -248,7 +251,8 @@ def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|N
     centre = np.nanmedian(values)
     spread = max(np.nanmax(np.abs(values - centre)), 1e-12) #equal arms so the colour step means the same above and below the median
     norm = TwoSlopeNorm(vcenter=centre, vmin=centre - spread, vmax=centre + spread)
-    cmap = LinearSegmentedColormap.from_list("sweep_diverging", DIVERGING_COLORS)
+    colors = DIVERGING_COLORS if is_higher_better else DIVERGING_COLORS[::-1]
+    cmap = LinearSegmentedColormap.from_list("sweep_diverging", colors)
     
     fig, ax = plt.subplots(figsize=(1.4 * values.shape[1] + 3, 0.6 * values.shape[0] + 2))
     image = ax.imshow(values, cmap=cmap, norm=norm, aspect="auto")
@@ -266,5 +270,44 @@ def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|N
     ax.set_title(f"{value} ({aggregate} over other axes){fixed_text}")
     fig.colorbar(image, ax=ax, label=value)
     plt.tight_layout()
+    
+    return fig
+
+def plot_stability_scatter(stability:pd.DataFrame, x:str="plateau_score", y:str="neighbour_weight_distance") -> go.Figure:
+    """
+    Interactive scatter of every permutation of a sweep, to pick one that is both good and stable: hovering a point shows all of its columns.
+    With the defaults, the best permutations sit at the bottom right: a high plateau_score (a good and flat Sharpe region)
+    and a low neighbour_weight_distance (neighbours that hold similar portfolios).
+    
+    Inputs:
+    - stability: one row per permutation with the grid columns and the x and y columns, e.g. the grid with neighbour_stability
+    and neighbour_weight_distance appended (the second output of evaluate_sweep in 05_spo_parameter_sweep), not sweep_performance alone.
+    - x, y: columns for the horizontal and vertical axes.
+    
+    Outputs:
+    - Plotly figure with one marker per permutation, labelled by its index in the hover text. Rows with NaN in x or y (e.g. failed permutations) are left out.
+    """
+    is_plotted = stability[x].notna() & stability[y].notna()
+    points = stability[is_plotted]
+    n_points = len(points)
+    n_columns = len(points.columns)
+    
+    # One hover line per column, under a header line naming the permutation
+    hover_text = np.empty(n_points, dtype=object)
+    for point_idx, (permutation, row) in enumerate(zip(points.index, points.to_dict(orient="records"))):
+        hover_lines = np.empty(n_columns + 1, dtype=object)
+        hover_lines[0] = f"<b>permutation {permutation}</b>"
+        
+        for column_idx, (column, value) in enumerate(row.items()):
+            is_float = isinstance(value, float)
+            cell_text = f"{value:.4g}" if is_float else str(value) #int, bool and None are shown as they are
+            hover_lines[column_idx + 1] = f"{column}: {cell_text}"
+        
+        hover_text[point_idx] = "<br>".join(hover_lines)
+    
+    marker = dict(size=8, color=SCATTER_COLOR, opacity=0.7, line=dict(width=1, color="#ffffff")) #white ring keeps overlapping points apart
+    scatter = go.Scatter(x=points[x], y=points[y], mode="markers", marker=marker, hovertext=hover_text, hovertemplate="%{hovertext}<extra></extra>")
+    fig = go.Figure(scatter)
+    fig.update_layout(template="plotly_white", title=f"{y} against {x} ({len(points)} permutations)", xaxis_title=x, yaxis_title=y, width=800, height=550)
     
     return fig
