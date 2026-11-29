@@ -1,3 +1,7 @@
+import hashlib
+import json
+import os
+import pickle
 from collections.abc import Callable
 from itertools import product
 from typing import Any
@@ -17,7 +21,7 @@ def make_grid(axes:dict[str, list], exclude:Callable[[dict], bool]|None=None) ->
     - exclude: function taking one permutation (a dict of axis name -> value) and returning True to drop it, e.g. premia_exclusive. None keeps every permutation.
     Example: axes={"premia_span": [None, 12, 24], "premia_halflife": [None, 6, 12]} has 9 permutations, such as {"premia_span": 12, "premia_halflife": 6}.
     exclude=premia_exclusive drops the 4 where both are set, leaving 5: (None, None), (None, 6), (None, 12), (12, None), (24, None) as (span, halflife).
-
+    
     Outputs:
     - Grid of permutations with a 0..n-1 index, object dtype so None and bool values are kept as they are.
     """
@@ -120,7 +124,64 @@ def refine_axes(axes:dict[str, list], centre:dict, n_side:int, significant:int=3
     """
     return {name: refine_axis(values, centre[name], n_side, significant) for name, values in axes.items()}
 
-def _run_permutation(model_class:type, kwargs:dict, backtest_inputs:tuple, collect:Callable|None) -> Any:
+def _checkpoint_path(checkpoint_dir:str, permutation:dict) -> str:
+    """
+    File that holds the result of one permutation, named after a hash of its axis values so the same permutation maps to the same file across runs and machines.
+    Example: {"risk_aversion": 8.0, "premia_span": None} -> "<checkpoint_dir>/3f9c0a1b2d4e5f60.pkl".
+    
+    Inputs:
+    - checkpoint_dir: folder of the checkpoint files of one sweep stage.
+    - permutation: one grid row as a dict of axis name -> plain value (number, None or bool), whose repr does not change between runs.
+    
+    Outputs:
+    - Path of the permutation's checkpoint file, which may not exist yet.
+    """
+    permutation_key = repr(tuple(permutation.items()))
+    file_name = hashlib.sha1(permutation_key.encode("utf-8")).hexdigest()[:16] + ".pkl"
+    return os.path.join(checkpoint_dir, file_name)
+
+def _save_checkpoint(checkpoint_path:str, permutation:dict, output:Any) -> None:
+    """Pickle a permutation and its output to checkpoint_path, writing a temporary file first so an interrupted write never leaves a partial checkpoint."""
+    temporary_path = checkpoint_path + ".tmp"
+    with open(temporary_path, "wb") as file:
+        pickle.dump({"permutation": permutation, "output": output}, file)
+    
+    os.replace(temporary_path, checkpoint_path)
+
+def _load_checkpoint(checkpoint_path:str, permutation:dict) -> Any:
+    """Output stored in checkpoint_path, after checking it was saved for this permutation (a hash collision would otherwise return another permutation's result)."""
+    with open(checkpoint_path, "rb") as file:
+        checkpoint = pickle.load(file)
+    
+    if checkpoint["permutation"] != permutation:
+        raise ValueError(f"checkpoint {checkpoint_path} holds {checkpoint['permutation']}, not {permutation}")
+    
+    return checkpoint["output"]
+
+def _check_checkpoint_config(checkpoint_dir:str, config:dict) -> None:
+    """
+    Guard against resuming a sweep whose fixed (non-swept) settings have changed, which would mix results of two different sweeps.
+    The first run writes config to config.json in checkpoint_dir; later runs raise if their config differs from it.
+    
+    Inputs:
+    - checkpoint_dir: folder of the checkpoint files of one sweep stage.
+    - config: fixed settings shared by every permutation, e.g. {"window_type": "expanding", "window_size": 48}. Values that JSON cannot hold are compared as their str.
+    """
+    config_path = os.path.join(checkpoint_dir, "config.json")
+    config_as_json = json.loads(json.dumps(config, sort_keys=True, default=str)) #the form it takes once read back from config.json
+    if not os.path.exists(config_path):
+        with open(config_path, "w") as file:
+            json.dump(config_as_json, file, indent=4, sort_keys=True)
+        
+        return
+    
+    with open(config_path) as file:
+        saved_config = json.load(file)
+    
+    if saved_config != config_as_json:
+        raise ValueError(f"config differs from the one the checkpoints in {checkpoint_dir} were made with. Use a new checkpoint_dir or delete the old one.\nsaved: {saved_config}\nnow: {config_as_json}")
+
+def _run_permutation(model_class:type, kwargs:dict, backtest_inputs:tuple, collect:Callable|None, permutation:dict|None=None, checkpoint_path:str|None=None) -> Any:
     """
     Backtest one permutation and return collect(model), or the error message so one failed permutation does not stop the sweep.
     This is the unit of work that run_sweep sends to each worker process.
@@ -132,22 +193,26 @@ def _run_permutation(model_class:type, kwargs:dict, backtest_inputs:tuple, colle
     - kwargs: constructor arguments of this one permutation, as built by run_sweep's build_kwargs.
     - backtest_inputs: tuple unpacked into backtest, shared by every permutation.
     - collect: maps the backtested model to what is returned, e.g. lambda model: model.weights. None returns the model.
+    - permutation: the grid row of this permutation, stored in the checkpoint so it can be checked on load. Only used with checkpoint_path.
+    - checkpoint_path: file the output is saved to on success (from _checkpoint_path), so a rerun can skip this permutation. None saves nothing.
     
     Outputs:
     - collect(model), or the model itself if collect is None.
     - A string "ErrorType: message" (e.g. "ValueError: ...") if building or backtesting the model raised, which run_sweep passes through for the caller to inspect.
+    An error is not checkpointed, so the permutation is retried on the next run.
     """
     try:
         model = model_class(**kwargs).backtest(*backtest_inputs)
     except Exception as error:
         return f"{type(error).__name__}: {error}"
     
-    if collect is None:
-        return model
+    output = model if collect is None else collect(model)
+    if checkpoint_path is not None:
+        _save_checkpoint(checkpoint_path, permutation, output)
     
-    return collect(model)
+    return output
 
-def run_sweep(model_class:type, grid:pd.DataFrame, build_kwargs:Callable[[dict], dict], backtest_inputs:tuple, collect:Callable|None=None, order_by:str|None=None, n_jobs:int=-1) -> list:
+def run_sweep(model_class:type, grid:pd.DataFrame, build_kwargs:Callable[[dict], dict], backtest_inputs:tuple, collect:Callable|None=None, order_by:str|None=None, n_jobs:int=-1, checkpoint_dir:str|None=None, checkpoint_config:dict|None=None, verbose:int=0) -> list:
     """
     Backtest model_class at every permutation of a parameter grid, each permutation in its own worker process.
     Decisions within one backtest run in order (each depends on the weights before it), so the sweep is parallelised across permutations instead.
@@ -165,21 +230,42 @@ def run_sweep(model_class:type, grid:pd.DataFrame, build_kwargs:Callable[[dict],
     Example: lambda model: model.weights keeps only the weights of each permutation.
     - order_by: grid column whose lowest values start first, e.g. "risk_aversion" as low risk aversion backtests are the slowest and should not run alone at the end. None keeps the grid order.
     - n_jobs: number of worker processes. The physical core count gives the most throughput, as a second thread per core adds little to this CPU-bound work; -1 uses every logical core.
+    - checkpoint_dir: folder where each permutation's output is saved as soon as it finishes, one file per permutation (_checkpoint_path).
+    A rerun with the same checkpoint_dir loads the saved outputs and backtests only the missing permutations, so an interrupted sweep resumes where it stopped.
+    Use one folder per sweep stage and model, e.g. "models/sweeps/coarse/spo". None keeps everything in memory.
+    - checkpoint_config: fixed settings shared by every permutation (not the swept axes), e.g. {"window_type": "expanding", "window_size": 48}.
+    Saved with the checkpoints, and a rerun raises if it differs (_check_checkpoint_config). None skips the check. Only used with checkpoint_dir.
+    - verbose: joblib progress messages, 0 for none and 10 for one line per finished permutation.
     
     Outputs:
     - collect(model) of each permutation in grid row order, or an error message string for a permutation whose backtest raised.
     """
     permutations = grid.to_dict(orient="records")
-    kwargs = [build_kwargs(permutation) for permutation in permutations]
     order = np.arange(len(grid))
     if order_by is not None:
         order = np.argsort(grid[order_by].to_numpy(dtype=np.float64), kind="stable")
     
-    with parallel_config(backend="loky", inner_max_num_threads=1): #one BLAS thread per worker, so the workers do not oversubscribe the cores
-        outputs = Parallel(n_jobs=n_jobs, batch_size=1)(delayed(_run_permutation)(model_class, kwargs[row], backtest_inputs, collect) for row in order)
-    
     results = [None] * len(grid)
-    for row, output in zip(order, outputs):
+    checkpoint_paths = [None] * len(grid)
+    rows_to_run = order
+    if checkpoint_dir is not None:
+        os.makedirs(checkpoint_dir, exist_ok=True)
+        if checkpoint_config is not None:
+            _check_checkpoint_config(checkpoint_dir, checkpoint_config)
+        
+        checkpoint_paths = [_checkpoint_path(checkpoint_dir, permutation) for permutation in permutations]
+        is_cached = np.array([os.path.exists(path) for path in checkpoint_paths], dtype=bool)
+        for row in np.flatnonzero(is_cached):
+            results[row] = _load_checkpoint(checkpoint_paths[row], permutations[row])
+        
+        rows_to_run = order[~is_cached[order]] #keeps the order_by order among the missing rows
+        print(f"{checkpoint_dir}: {is_cached.sum()} cached, {len(rows_to_run)} to run")
+    
+    kwargs = {row: build_kwargs(permutations[row]) for row in rows_to_run}
+    with parallel_config(backend="loky", inner_max_num_threads=1): #one BLAS thread per worker, so the workers do not oversubscribe the cores
+        outputs = Parallel(n_jobs=n_jobs, batch_size=1, verbose=verbose)(delayed(_run_permutation)(model_class, kwargs[row], backtest_inputs, collect, permutations[row], checkpoint_paths[row]) for row in rows_to_run)
+    
+    for row, output in zip(rows_to_run, outputs):
         results[row] = output
     
     return results
