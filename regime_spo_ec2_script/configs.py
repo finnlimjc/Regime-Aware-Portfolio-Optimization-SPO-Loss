@@ -31,13 +31,14 @@ N_SIDE = 5 # new linear values between each chosen value and its nearer coarse n
 CHECKPOINT_ROOT = "models/sweeps"
 
 # Sweep axes: ordered lists, as neighbours are defined on their order (see make_grid)
+# Second coarse sweep. The first one's gamma (up to 100) and lambda_2 (up to 0.064, 64 times EVAL_COST) froze the portfolio in mostly cash,
 COARSE_AXES = {
-    "premia_span": log_axis(12, 60, 5, is_integer=True) + [None],
-    "premia_halflife": log_axis(12, 60, 5, is_integer=True) + [None],
+    "premia_span": [12, 24, 36, 48, 60, None], # 12-month steps; half-life h is span 2.9h, so a separate half-life axis repeats the spans
+    "premia_halflife": [None],
     "include_alpha": [False, True],
-    "risk_aversion": log_axis(1, 100, 5),
-    "weight_penalty": log_axis(1e-4, 1e-1, 5, include_zero=True),
-    "turnover_cost": log_axis(1e-3, 6.4e-2, 5, include_zero=True)
+    "risk_aversion": log_axis(1, 20, 5),
+    "weight_penalty": log_axis(1e-3, 5e-3, 5, include_zero=True), # lambda_1: 0 to 0.005, a guard against concentration
+    "turnover_cost": log_axis(1e-3, 5e-3, 5, include_zero=True) # lambda_2: 0 to 0.005, a guard against excessive turnover comparable to EVAL_COST
 }
 TARGETED_AXES = { # 625 permutations, linear on round values around the best coarse Sharpe region (see "Choosing the Targeted Axes" in 05_spo_parameter_sweep)
     "premia_span": [24, 30, 36, 42, 48], # covers the stable spans 27 and 40, and half-life 12 (span 34.6)
@@ -61,6 +62,7 @@ FRED_PATH = "data/processed/fred_md.pkl"
 TCODES_PATH = "data/processed/fred_md_tcodes.pkl"
 FAMA_FRENCH_PATH = "data/processed/fama_french_five_factor.csv"
 ETF_PRICES_PATH = "data/raw/etf_prices_train.csv"
+ETF_PRICES_TEST_PATH = "data/raw/etf_prices_test.csv" # out-of-sample prices, only used to evaluate the chosen candidates, never in a sweep
 
 PREMIA_KWARGS = dict(
     factor_names=FACTORS,
@@ -84,4 +86,27 @@ SPO_CHECKPOINT_CONFIG = {
     "cov_window": COV_WINDOW,
     "cov_ledoit_wolf": COV_LEDOIT_WOLF,
     "etf_prices_path": ETF_PRICES_PATH
+}
+
+
+# ===============
+# First Sweep
+# ===============
+# Axes and checkpoints of the first sweep, analysed in 05_spo_parameter_sweep. Its gamma and lambda_2 froze the portfolio in mostly cash
+FIRST_SWEEP_CHECKPOINT_ROOT = "models/first_sweep/sweeps"
+FIRST_COARSE_AXES = {
+    "premia_span": log_axis(12, 60, 5, is_integer=True) + [None],
+    "premia_halflife": log_axis(12, 60, 5, is_integer=True) + [None],
+    "include_alpha": [False, True],
+    "risk_aversion": log_axis(1, 100, 5),
+    "weight_penalty": log_axis(1e-4, 1e-1, 5, include_zero=True),
+    "turnover_cost": log_axis(1e-3, 6.4e-2, 5, include_zero=True)
+}
+FIRST_TARGETED_AXES = { # 625 permutations, linear on round values around the best coarse Sharpe region (see "Choosing the Targeted Axes" in 05_spo_parameter_sweep)
+    "premia_span": [24, 30, 36, 42, 48], # covers the stable spans 27 and 40, and half-life 12 (span 34.6)
+    "premia_halflife": [None],
+    "include_alpha": [True],
+    "risk_aversion": [60.0, 80.0, 100.0, 120.0, 140.0],
+    "weight_penalty": [0.0, 0.05, 0.1, 0.15, 0.2],
+    "turnover_cost": [0.04, 0.05, 0.06, 0.07, 0.08]
 }

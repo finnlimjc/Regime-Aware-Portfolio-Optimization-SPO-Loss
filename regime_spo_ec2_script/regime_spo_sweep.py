@@ -10,14 +10,18 @@ from src.portfolio_optimization.covariance import RollingCovariance
 from src.portfolio_optimization.spo_plus import DecisionParams
 from src.evaluation.sweep import make_grid, premia_exclusive, refine_axes, run_sweep
 from src.evaluation.sweep_analysis import common_report_dates, neighbour_pairs, neighbour_stability, neighbour_weight_distance, sweep_performance
-from regime_spo_ec2_script.configs import BACKTEST_START, COV_LEDOIT_WOLF, COV_WINDOW, COV_WINDOW_TYPE, ETF_PRICES_PATH, EVAL_COST, FAMA_FRENCH_PATH, FRED_PATH, N_JOBS, N_SIDE, PREMIA_CHECKPOINT_CONFIG, PREMIA_KWARGS, RELEASE_LAG, SPO_CHECKPOINT_CONFIG, SPO_WINDOW, SPO_WINDOW_TYPE, STABILITY_K, TCODES_PATH, VERBOSE
+from regime_spo_ec2_script.configs import BACKTEST_START, COV_LEDOIT_WOLF, COV_WINDOW, COV_WINDOW_TYPE, ETF_PRICES_PATH, ETF_PRICES_TEST_PATH, EVAL_COST, FAMA_FRENCH_PATH, FRED_PATH, N_JOBS, N_SIDE, PREMIA_CHECKPOINT_CONFIG, PREMIA_KWARGS, RELEASE_LAG, SPO_CHECKPOINT_CONFIG, SPO_WINDOW, SPO_WINDOW_TYPE, STABILITY_K, TCODES_PATH, VERBOSE
 
 if os.name == "nt":
     os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count())) #stops loky calling wmic (missing on recent Windows) to count physical cores
 
-def load_sweep_inputs() -> dict:
+def load_sweep_inputs(is_test_included:bool=False) -> dict:
     """
     Load and align the data every sweep permutation shares, from the files at FRED_PATH, TCODES_PATH, FAMA_FRENCH_PATH and ETF_PRICES_PATH (run from the repo root).
+    
+    Inputs:
+    - is_test_included: whether the out-of-sample prices at ETF_PRICES_TEST_PATH are appended after the training prices, to evaluate chosen candidates.
+    Every model is rolling and point in time, so the decisions on the training dates do not change. Keep False for sweeps.
     
     Outputs:
     - Dict with "aligned_macro" and "aligned_factors" (inputs of RollingRegimePremia.backtest), "holding_returns" (realised returns of each decision)
@@ -30,6 +34,10 @@ def load_sweep_inputs() -> dict:
     
     factors = load_fama_french(FAMA_FRENCH_PATH)
     daily = pd.read_csv(ETF_PRICES_PATH, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
+    if is_test_included:
+        test_daily = pd.read_csv(ETF_PRICES_TEST_PATH, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
+        daily = pd.concat([daily, test_daily])
+    
     schedule = release_schedule(macro_panel.index, RELEASE_LAG)
     close_returns = price_timeline(daily)["close_return"]
     holding_returns = trade_timeline(daily)["holding_return"]
