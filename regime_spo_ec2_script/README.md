@@ -24,7 +24,7 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
    - `SubnetAvailabilityZone`: any zone that offers the instance type. Try another one if the launch fails.
    - `IsNewKeyPair`: `false` only if the `regime-spo` key pair already exists.
 
-2. Download the private key. `PrivateKeyParameterName` and `InstancePublicIp` are in the stack's Outputs tab. If `IsNewKeyPair` is `false`, skip the download and point `$key` to your existing key file.
+2. Download the private key. `PrivateKeyParameterName` and `InstancePublicIp` are in the stack's Outputs tab. Note that the `InstancePublicIp` refers to the EC2 instance's Public IPv4 address. If `IsNewKeyPair` is `false`, skip the download and point `$key` to your existing key file.
    ```powershell
    $key = "$HOME\.ssh\regime-spo.pem"
    $ip = "<InstancePublicIp>"
@@ -65,16 +65,16 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
    - Type `exit` to close tmux, then `exit` again to disconnect. The prompt now starts with `PS`. `$key` and `$ip` are still set in that window. They only need setting again if you open a new one.
    - Pack the results into one file before copying, as copying thousands of small files one at a time takes far longer. Extracting overwrites local files with the same name, and adds the stage folders it holds (e.g. `targeted`) next to the ones you already have.
    ```powershell
-   mkdir -Force models
-   ssh -i $key ec2-user@$ip "tar -czf sweeps.tar.gz -C spo/models sweeps"
-   scp -i $key "ec2-user@${ip}:sweeps.tar.gz" models/
-   tar -xzf models/sweeps.tar.gz -C models
-   scp -i $key "ec2-user@${ip}:spo/sweep.log" models/
+   mkdir -Force models #create the folder if missing, keeping its contents
+   ssh -i $key ec2-user@$ip "tar -czf sweeps.tar.gz -C spo/models sweeps" #on the instance, pack the sweeps folder into one file
+   scp -i $key "ec2-user@${ip}:sweeps.tar.gz" models/ #download the packed file
+   tar -xzf models/sweeps.tar.gz -C models #unpack into models/sweeps, replacing files with the same name
+   scp -i $key "ec2-user@${ip}:spo/sweep.log" models/ #download the log
    ```
    Check that the copy is complete. Both commands should print the same number, which is below 3,960 if any permutations failed:
    ```powershell
-   (Get-ChildItem models/sweeps/coarse/spo -Filter *.pkl).Count
-   ssh -i $key ec2-user@$ip "ls spo/models/sweeps/coarse/spo/*.pkl | wc -l"
+   (Get-ChildItem models/sweeps/coarse/spo -Filter *.pkl).Count #count the result files on your laptop
+   ssh -i $key ec2-user@$ip "ls spo/models/sweeps/coarse/spo/*.pkl | wc -l" #count the result files on the instance
    ```
 
 8. **Stop the instance and delete the stack** once the results are on your laptop. This removes the instance and its disk, so billing stops.

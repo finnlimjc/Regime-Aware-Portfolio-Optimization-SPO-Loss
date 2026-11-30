@@ -15,7 +15,7 @@ Parameters:
   InstanceType:
     Type: String
     Default: c7a.4xlarge
-    Description: Instance type of the training instance. It must be x86.
+    Description: Instance type of the training instance.
 
   IsNewKeyPair:
     Type: String
