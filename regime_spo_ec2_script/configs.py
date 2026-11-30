@@ -39,6 +39,14 @@ COARSE_AXES = {
     "weight_penalty": log_axis(1e-4, 1e-1, 5, include_zero=True),
     "turnover_cost": log_axis(1e-3, 6.4e-2, 5, include_zero=True)
 }
+TARGETED_AXES = { # 625 permutations, linear on round values around the best coarse Sharpe region (see "Choosing the Targeted Axes" in 05_spo_parameter_sweep)
+    "premia_span": [24, 30, 36, 42, 48], # covers the stable spans 27 and 40, and half-life 12 (span 34.6)
+    "premia_halflife": [None],
+    "include_alpha": [True],
+    "risk_aversion": [60.0, 80.0, 100.0, 120.0, 140.0],
+    "weight_penalty": [0.0, 0.05, 0.1, 0.15, 0.2],
+    "turnover_cost": [0.04, 0.05, 0.06, 0.07, 0.08]
+}
 SMOKE_AXES = { # 4 permutations, to check a new machine's setup before the coarse sweep
     "premia_span": [None],
     "premia_halflife": [None],

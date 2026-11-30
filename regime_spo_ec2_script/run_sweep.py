@@ -5,8 +5,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) #lets "python regime_spo_ec2_script/run_sweep.py" import src.* and regime_spo_ec2_script.* from the repo root
 
-from regime_spo_ec2_script.configs import CHECKPOINT_ROOT, COARSE_AXES, SMOKE_AXES
+from regime_spo_ec2_script.configs import CHECKPOINT_ROOT, COARSE_AXES, SMOKE_AXES, TARGETED_AXES
 from regime_spo_ec2_script.regime_spo_sweep import load_sweep_inputs, sweep_regime_spo
+
+AXES_OF_STAGES = {"smoke": SMOKE_AXES, "coarse": COARSE_AXES, "targeted": TARGETED_AXES} #each stage checkpoints to CHECKPOINT_ROOT/<stage>
 
 def log(message:str) -> None:
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}", flush=True)
@@ -19,17 +21,13 @@ def run_stage(name:str, axes:dict, inputs:dict) -> None:
     log(f"{name}: swept {len(grid)} permutations in {(time.time() - start) / 60:.1f} min")
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Checkpointed coarse Regime SPO+ parameter sweep. Run from the repo root.")
-    parser.add_argument("--stage", choices=["smoke", "coarse"], default="coarse", help="smoke: SMOKE_AXES, to check the setup. coarse: COARSE_AXES. Both, and the worker count (N_JOBS), are set in configs.py.")
+    parser = argparse.ArgumentParser(description="Checkpointed Regime SPO+ parameter sweep. Run from the repo root.")
+    parser.add_argument("--stage", choices=list(AXES_OF_STAGES), default="coarse", help="smoke: SMOKE_AXES, to check the setup. coarse: COARSE_AXES. targeted: TARGETED_AXES. All of them, and the worker count (N_JOBS), are set in configs.py.")
     args = parser.parse_args()
-    
+
     log("loading inputs")
     inputs = load_sweep_inputs()
-    if args.stage == "smoke":
-        run_stage("smoke", SMOKE_AXES, inputs)
-    else:
-        run_stage("coarse", COARSE_AXES, inputs)
-    
+    run_stage(args.stage, AXES_OF_STAGES[args.stage], inputs)
     log("done")
 
 if __name__ == "__main__":

@@ -1,0 +1,180 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Regime SPO+ parameter sweep. Builds a VPC with 1 public subnet, an Internet
+  Gateway, a route table, a security group that allows SSH from one IP address,
+  and the EC2 training instance, which installs the sweep code on first boot.
+
+Parameters:
+  # A fixed ID, because a "latest AMI" parameter is looked up again on every stack update,
+  # which would replace the instance and delete its checkpoints after a new AMI release
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-000d209a4fc9822c4 # us-east-1 only
+    Description: AMI ID of Amazon Linux 2023, 64-bit (x86), in this region.
+
+  InstanceType:
+    Type: String
+    Default: c7a.4xlarge
+    Description: Instance type of the training instance. It must be x86.
+
+  IsNewKeyPair:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: true creates the regime-spo key pair. false uses the regime-spo key pair that already exists in this region.
+
+  SshCidr:
+    Type: String
+    Description: Your public IPv4 address followed by /32, e.g. 203.0.113.25/32 (https://checkip.amazonaws.com shows it)
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/32$'
+    ConstraintDescription: Must be a single IPv4 address followed by /32.
+
+  # Not every Availability Zone offers every instance type, so it can be changed if a launch fails
+  SubnetAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Availability Zone of the public subnet. It must offer the training instance type.
+
+Conditions:
+  IsKeyPairCreated: !Equals [!Ref IsNewKeyPair, "true"]
+
+Resources:
+  ModelTrainingVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/24
+      InstanceTenancy: default
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: model-training-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: model-training-igw
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref ModelTrainingVpc
+      InternetGatewayId: !Ref InternetGateway
+
+  # The subnet takes the whole VPC range, as only one instance is needed
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref ModelTrainingVpc
+      CidrBlock: 10.0.0.0/24
+      AvailabilityZone: !Ref SubnetAvailabilityZone
+      MapPublicIpOnLaunch: true # without a public IP the instance cannot be reached over SSH or download packages
+      Tags:
+        - Key: Name
+          Value: public-subnet-01
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref ModelTrainingVpc
+      Tags:
+        - Key: Name
+          Value: model-training-route-table
+
+  # The local route for 10.0.0.0/24 is created by AWS, so only the internet route is declared
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: model-training-sg
+      GroupDescription: Allows SSH access
+      VpcId: !Ref ModelTrainingVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SshCidr
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: model-training-sg
+
+  # AWS saves the private key in Systems Manager Parameter Store (see Outputs)
+  KeyPair:
+    Type: AWS::EC2::KeyPair
+    Condition: IsKeyPairCreated
+    Properties:
+      KeyName: regime-spo
+
+  TrainingInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: # the boot script needs internet access as soon as the instance starts
+      - PublicDefaultRoute
+      - PublicSubnetRouteTableAssociation
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [IsKeyPairCreated, !Ref KeyPair, regime-spo]
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda # root device name of the Amazon Linux AMIs
+          Ebs:
+            VolumeSize: 8
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: Regime-SPO
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -ex
+          exec > >(tee /var/log/user-data.log) 2>&1
+
+          # Python 3.11 (AL2023's default python3 is 3.9, too old for numpy 2.4 and scipy 1.17)
+          dnf install -y git python3.11 python3.11-pip tmux rsync
+
+          # Code and Python environment, owned by the login user
+          sudo -u ec2-user git clone https://github.com/finnlimjc/Regime-Aware-Portfolio-Optimization-SPO-Loss.git /home/ec2-user/spo
+          sudo -u ec2-user python3.11 -m venv /home/ec2-user/spo/.venv
+          sudo -u ec2-user /home/ec2-user/spo/.venv/bin/pip install -r /home/ec2-user/spo/requirements.txt
+
+          # Folders for the gitignored data and the checkpoints
+          sudo -u ec2-user mkdir -p /home/ec2-user/spo/data/processed /home/ec2-user/spo/data/raw /home/ec2-user/spo/models
+
+Outputs:
+  VpcId:
+    Description: ID of model-training-vpc
+    Value: !Ref ModelTrainingVpc
+
+  InstanceId:
+    Description: ID of the training instance
+    Value: !Ref TrainingInstance
+
+  InstancePublicIp:
+    Description: Public IP of the training instance. It changes after a stop and start.
+    Value: !GetAtt TrainingInstance.PublicIp
+
+  PrivateKeyParameterName:
+    Condition: IsKeyPairCreated
+    Description: Parameter Store entry that holds the private key of regime-spo
+    Value: !Sub "/ec2/keypair/${KeyPair.KeyPairId}"

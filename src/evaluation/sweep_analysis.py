@@ -9,7 +9,10 @@ from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 from src.evaluation.performance import performance_summary
 
 DIVERGING_COLORS = ["#e34948", "#f0efec", "#2a78d6"] #red (worse) -> neutral gray -> blue (better)
-SCATTER_COLOR = "#257de0"
+SEQUENTIAL_COLORS = ["#86b6ef", "#2a78d6", "#0d366b"] #light blue (low) -> dark blue (high)
+MIN_OPACITY = 0.05
+MAX_OPACITY = 0.95
+OPACITY_EXPONENT = 4 #higher fades more of the low and middle ranked points
 
 def _is_successful(permutation:int, weights:object) -> bool:
     """True if weights is a DataFrame. Otherwise warn that this permutation is skipped, showing weights (the error message from run_sweep), and return False."""
@@ -273,22 +276,23 @@ def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|N
     
     return fig
 
-def plot_stability_scatter(stability:pd.DataFrame, x:str="plateau_score", y:str="neighbour_weight_distance") -> go.Figure:
+def plot_stability_scatter(stability:pd.DataFrame, x:str="plateau_score", y:str="neighbour_weight_distance", color:str="score") -> go.Figure:
     """
     Interactive scatter of every permutation of a sweep, to pick one that is both good and stable: hovering a point shows all of its columns.
     With the defaults, the best permutations sit at the bottom right: a high plateau_score (a good and flat Sharpe region)
-    and a low neighbour_weight_distance (neighbours that hold similar portfolios).
+    and a low neighbour_weight_distance (neighbours that hold similar portfolios). Points with a higher color value (Sharpe) are darker, more opaque and drawn on top.
     
     Inputs:
-    - stability: one row per permutation with the grid columns and the x and y columns, e.g. the grid with neighbour_stability
+    - stability: one row per permutation with the grid columns and the x, y and color columns, e.g. the grid with neighbour_stability
     and neighbour_weight_distance appended (the second output of evaluate_sweep in 05_spo_parameter_sweep), not sweep_performance alone.
     - x, y: columns for the horizontal and vertical axes.
+    - color: numeric column that shades the markers, by default score (the Sharpe in the second output of evaluate_sweep).
     
     Outputs:
     - Plotly figure with one marker per permutation, labelled by its index in the hover text. Rows with NaN in x or y (e.g. failed permutations) are left out.
     """
     is_plotted = stability[x].notna() & stability[y].notna()
-    points = stability[is_plotted]
+    points = stability[is_plotted].sort_values(color, na_position="first") #later points are drawn on top, so high values are not buried
     n_points = len(points)
     n_columns = len(points.columns)
     
@@ -305,7 +309,10 @@ def plot_stability_scatter(stability:pd.DataFrame, x:str="plateau_score", y:str=
         
         hover_text[point_idx] = "<br>".join(hover_lines)
     
-    marker = dict(size=8, color=SCATTER_COLOR, opacity=0.7, line=dict(width=1, color="#ffffff")) #white ring keeps overlapping points apart
+    colorscale = [[position, hex_color] for position, hex_color in zip(np.linspace(0, 1, len(SEQUENTIAL_COLORS)), SEQUENTIAL_COLORS)]
+    color_rank = points[color].rank(pct=True).fillna(0.0) #rank rather than value, so outliers do not change how many points stand out
+    opacity = MIN_OPACITY + (MAX_OPACITY - MIN_OPACITY) * color_rank**OPACITY_EXPONENT
+    marker = dict(size=8, opacity=opacity, color=points[color], colorscale=colorscale, showscale=True, colorbar=dict(title=color), line=dict(width=0))
     scatter = go.Scatter(x=points[x], y=points[y], mode="markers", marker=marker, hovertext=hover_text, hovertemplate="%{hovertext}<extra></extra>")
     fig = go.Figure(scatter)
     fig.update_layout(template="plotly_white", title=f"{y} against {x} ({len(points)} permutations)", xaxis_title=x, yaxis_title=y, width=800, height=550)
