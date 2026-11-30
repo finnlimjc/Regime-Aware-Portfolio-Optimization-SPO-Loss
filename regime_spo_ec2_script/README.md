@@ -4,7 +4,7 @@ Each backtest takes about 1 CPU-minute. There are two sweeps, each run as a `--s
 
 | Stage | Axes | Backtests | 8-core laptop | 16-core `c7a.4xlarge` |
 |---|---|---|---|---|
-| `coarse` | `COARSE_AXES` | 3,960 | 8–10 h | 4–6 h (about $5) |
+| `coarse` | `COARSE_AXES` | 2,160 | 6–8 h | 2–4 h (about $4) |
 | `targeted` | `TARGETED_AXES` | 625 | 1.5–2 h | 40–60 min (under $1) |
 
 Costs are on-demand in us-east-1, so check the current price. The targeted sweep is short enough to run on a laptop too, with the same command.
@@ -35,6 +35,10 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
    ```powershell
    ssh -i $key ec2-user@$ip "cloud-init status --wait"
    ```
+   There should be a prompt to ask if you want to continue connecting (yes/no/[fingerprint]). If you are unable to type anything, then press `Ctrl+C` to exit the prompt and paste this instead:
+   ```powershell
+   ssh -o StrictHostKeyChecking=accept-new -i $key ec2-user@$ip
+   ```
 
 4. Copy the data (ensure your powershell is in the repo directory), which is gitignored and therefore not on GitHub:
    ```powershell
@@ -57,7 +61,7 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
    python regime_spo_ec2_script/run_sweep.py --stage coarse 2>&1 | tee sweep.log
    python regime_spo_ec2_script/run_sweep.py --stage targeted 2>&1 | tee targeted_sweep.log
    ```
-   The targeted sweep saves to `models/sweeps/targeted`. For the steps below, replace `coarse` with `targeted`, `3960` with `625` and `sweep.log` with `targeted_sweep.log`.
+   The targeted sweep saves to `models/sweeps/targeted`. For the steps below, replace `coarse` with `targeted`, `2160` with `625` and `sweep.log` with `targeted_sweep.log`.
    Detach with `Ctrl-b d` and reattach with `tmux attach -t sweep`. See [Monitoring progress](#monitoring-progress).
 
 7. Once the sweep prints `done`, leave the instance and copy the results back to your laptop.
@@ -71,7 +75,7 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
    tar -xzf models/sweeps.tar.gz -C models #unpack into models/sweeps, replacing files with the same name
    scp -i $key "ec2-user@${ip}:spo/sweep.log" models/ #download the log
    ```
-   Check that the copy is complete. Both commands should print the same number, which is below 3,960 if any permutations failed:
+   Check that the copy is complete. Both commands should print the same number, which is below 2,160 if any permutations failed:
    ```powershell
    (Get-ChildItem models/sweeps/coarse/spo -Filter *.pkl).Count #count the result files on your laptop
    ssh -i $key ec2-user@$ip "ls spo/models/sweeps/coarse/spo/*.pkl | wc -l" #count the result files on the instance
@@ -82,26 +86,26 @@ Run the commands from the repo root on your laptop (PowerShell), unless a step s
 9. Run `notebooks/05_spo_parameter_sweep.ipynb` locally. It loads the checkpoints and does all the evaluation.
 
 ## Monitoring progress
-Run these on the instance, at the normal prompt. They are written for the coarse sweep: for the targeted sweep, replace `coarse` with `targeted`, `3960` with `625` and `sweep.log` with `targeted_sweep.log`.
+Run these on the instance, at the normal prompt. They are written for the coarse sweep: for the targeted sweep, replace `coarse` with `targeted`, `2160` with `625` and `sweep.log` with `targeted_sweep.log`.
 
 **Leaving and returning to the sweep**
 - Detach: hold `Ctrl` and press `b`, release both, then press `d`. The sweep keeps running (`Ctrl-b` + `d`).
 - Return: `tmux attach -t sweep`. If `tmux new -s sweep` says `duplicate session: sweep`, the session already exists, so attach to it.
 - Pressing `Ctrl-c` inside the session, or running `tmux kill-session`, stops the sweep.
 
-**Count the finished permutations** (out of 3,960 for the coarse sweep):
+**Count the finished permutations** (out of 2,160 for the coarse sweep):
 ```bash
 ls ~/spo/models/sweeps/coarse/spo/*.pkl | wc -l
 ```
 
 **Show done and remaining, refreshed every minute** (`Ctrl-c` closes only this counter):
 ```bash
-watch -n 60 'done=$(ls ~/spo/models/sweeps/coarse/spo/*.pkl | wc -l); echo "$done done, $((3960 - done)) left"'
+watch -n 60 'done=$(ls ~/spo/models/sweeps/coarse/spo/*.pkl | wc -l); echo "$done done, $((2160 - done)) left"'
 ```
 
 **Estimate the time left**, once at least one permutation has finished:
 ```bash
-(cd ~/spo/models/sweeps/coarse/spo && n=$(ls *.pkl | wc -l) && elapsed=$(( $(date +%s) - $(stat -c %Y config.json) )) && echo "$n done, about $(( elapsed * (3960 - n) / n / 60 )) minutes left")
+(cd ~/spo/models/sweeps/coarse/spo && n=$(ls *.pkl | wc -l) && elapsed=$(( $(date +%s) - $(stat -c %Y config.json) )) && echo "$n done, about $(( elapsed * (2160 - n) / n / 60 )) minutes left")
 ```
 This is only valid on a first, uninterrupted run, as it times from when the sweep first started. It likely overestimates early on, because the lowest `risk_aversion` runs first and is the slowest. It also assumes each run takes about 1 minute.
 
@@ -110,11 +114,16 @@ This is only valid on a first, uninterrupted run, as it times from when the swee
 tail -f ~/spo/sweep.log
 ```
 
+**Re-attach to the tmux session**:
+```bash
+tmux attach -t sweep
+```
+
 **Reading the output**
 - `Done N tasks` lines appear less often as the run goes on, so a quiet spell is normal.
 - The `models/sweeps/coarse/spo: ... to run` line shows up late in the log, because piping to `tee` buffers it.
 - `Solution may be inaccurate` is a solver warning. The sweep carries on using that solution.
-- Failed permutations are not saved, so the count may stop below 3,960. The sweep reports them when it finishes.
+- Failed permutations are not saved, so the count may stop below 2,160. The sweep reports them when it finishes.
 
 ## Notes
 - **Resuming:** if the sweep stops, run the same command again. Only the unfinished permutations run.

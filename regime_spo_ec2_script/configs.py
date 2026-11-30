@@ -31,7 +31,7 @@ N_SIDE = 5 # new linear values between each chosen value and its nearer coarse n
 CHECKPOINT_ROOT = "models/sweeps"
 
 # Sweep axes: ordered lists, as neighbours are defined on their order (see make_grid)
-# Second coarse sweep. The first one's gamma (up to 100) and lambda_2 (up to 0.064, 64 times EVAL_COST) froze the portfolio in mostly cash,
+# Second coarse sweep (about 2,160 permutations). The first one's gamma (up to 100) and lambda_2 (up to 0.064, 64 times EVAL_COST) froze the portfolio in mostly cash,
 COARSE_AXES = {
     "premia_span": [12, 24, 36, 48, 60, None], # 12-month steps; half-life h is span 2.9h, so a separate half-life axis repeats the spans
     "premia_halflife": [None],
@@ -40,13 +40,13 @@ COARSE_AXES = {
     "weight_penalty": log_axis(1e-3, 5e-3, 5, include_zero=True), # lambda_1: 0 to 0.005, a guard against concentration
     "turnover_cost": log_axis(1e-3, 5e-3, 5, include_zero=True) # lambda_2: 0 to 0.005, a guard against excessive turnover comparable to EVAL_COST
 }
-TARGETED_AXES = { # 625 permutations, linear on round values around the best coarse Sharpe region (see "Choosing the Targeted Axes" in 05_spo_parameter_sweep)
-    "premia_span": [24, 30, 36, 42, 48], # covers the stable spans 27 and 40, and half-life 12 (span 34.6)
+TARGETED_AXES = { # 625 permutations, linear on round values around the region good on both Sharpe and within-region distance (see "Choosing the Targeted Axes" in 06_spo_second_sweep)
+    "premia_span": [60, 120, 180, 240, None], # fills the gap between span 60 and the simple mean, the largest span step distance
     "premia_halflife": [None],
-    "include_alpha": [True],
-    "risk_aversion": [60.0, 80.0, 100.0, 120.0, 140.0],
-    "weight_penalty": [0.0, 0.05, 0.1, 0.15, 0.2],
-    "turnover_cost": [0.04, 0.05, 0.06, 0.07, 0.08]
+    "include_alpha": [True], # also removes the alpha flip, the largest part of the coarse neighbour distance
+    "risk_aversion": [0.5, 1.0, 1.5, 2.0, 2.5],
+    "weight_penalty": [0.002, 0.004, 0.006, 0.008, 0.01], # distance still fell at 0.005, the edge of the coarse axis
+    "turnover_cost": [0.002, 0.003, 0.004, 0.005, 0.006] # from the distance minimum to past the Sharpe maximum
 }
 SMOKE_AXES = { # 4 permutations, to check a new machine's setup before the coarse sweep
     "premia_span": [None],
