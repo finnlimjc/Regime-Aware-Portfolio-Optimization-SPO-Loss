@@ -5,11 +5,18 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import plotly.graph_objects as go
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.patches import Patch
+from matplotlib.ticker import PercentFormatter
 
 from src.evaluation.performance import performance_summary
 
 DIVERGING_COLORS = ["#e34948", "#f0efec", "#2a78d6"] #red (worse) -> neutral gray -> blue (better)
 SEQUENTIAL_COLORS = ["#86b6ef", "#2a78d6", "#0d366b"] #light blue (low) -> dark blue (high)
+ALPHA_COLORS = {False: "#f47230", True: "#257de0"} #orange and blue, the first two slots of a colourblind-checked categorical palette
+ALPHA_LABELS = {False: "Without alpha", True: "With alpha"}
+BOX_WIDTH = 0.35
+BOX_SPACING = 1.15 #distance between the centres of a group's two boxes in box widths, so a small gap separates them
+MEAN_MARKER = dict(marker="D", markersize=5, markerfacecolor="white", markeredgecolor="#222222")
 MIN_OPACITY = 0.05
 MAX_OPACITY = 0.95
 OPACITY_EXPONENT = 4 #higher fades more of the low and middle ranked points
@@ -274,6 +281,58 @@ def plot_sweep_heatmap(table:pd.DataFrame, x:str, y:str, value:str, fixed:dict|N
     fig.colorbar(image, ax=ax, label=value)
     plt.tight_layout()
     
+    return fig
+
+def plot_boxes_by_alpha(table:pd.DataFrame, group:str, value:str, x_label:str, y_label:str, title:str, y_max:float, is_percentage:bool=False) -> plt.Figure:
+    """
+    Box plot of a sweep value, with one box without alpha and one with alpha for each group on the horizontal axis. Diamonds mark the means.
+
+    Inputs:
+    - table: one row per value shown, with the include_alpha, group and value columns, e.g. one row per permutation.
+    - group: column whose values make up the horizontal axis, e.g. "premia_span". None is a group like any other value.
+    - value: numeric column shown in the boxes, e.g. "avg_invested". NaN values (e.g. failed permutations) are left out.
+    - x_label, y_label: labels of the horizontal and vertical axes.
+    - title: title of the chart.
+    - y_max: top of the vertical axis, which starts at 0. Leave room above the highest boxes for the legend.
+    - is_percentage: whether the vertical axis shows fractions as percentages, e.g. 0.4 as 40%.
+
+    Outputs:
+    - Figure with the groups in the order they first appear in table.
+    """
+    group_labels_of_rows = table[group].map(str) #str, so a None group can be matched like any other
+    group_labels_of_axis = pd.unique(group_labels_of_rows)
+    n_groups = len(group_labels_of_axis)
+    is_alpha_included = table["include_alpha"].to_numpy(dtype=bool)
+    is_present = table[value].notna().to_numpy(dtype=bool)
+
+    fig, ax = plt.subplots(figsize=(11, 5))
+    for alpha_idx, is_alpha in enumerate([False, True]):
+        is_of_alpha_setting = is_present & (is_alpha_included == is_alpha)
+        is_in_boxes = [is_of_alpha_setting & (group_labels_of_rows == group_label).to_numpy(dtype=bool) for group_label in group_labels_of_axis]
+        values_of_boxes = [table.loc[is_in_box, value].to_numpy(dtype=np.float64) for is_in_box in is_in_boxes]
+        box_positions = np.arange(n_groups) + (alpha_idx - 0.5) * BOX_WIDTH * BOX_SPACING
+
+        color = ALPHA_COLORS[is_alpha]
+        box_style = dict(facecolor=color, edgecolor=color, alpha=0.75)
+        median_style = dict(color="#222222", linewidth=1.5)
+        line_style = dict(color=color)
+        outlier_style = dict(marker="o", markersize=4, markerfacecolor=color, markeredgecolor="none", alpha=0.6)
+        ax.boxplot(values_of_boxes, positions=box_positions, widths=BOX_WIDTH, patch_artist=True, showmeans=True, meanprops=MEAN_MARKER, boxprops=box_style, medianprops=median_style, whiskerprops=line_style, capprops=line_style, flierprops=outlier_style)
+
+    legend_handles = [Patch(facecolor=ALPHA_COLORS[is_alpha], alpha=0.75, label=ALPHA_LABELS[is_alpha]) for is_alpha in [False, True]]
+    mean_handle = ax.plot([], [], linestyle="none", label="Mean", **MEAN_MARKER)[0] #empty line, only for the legend entry
+    ax.legend(handles=legend_handles + [mean_handle], loc="upper left", ncol=3, frameon=False)
+    ax.set_xticks(np.arange(n_groups), labels=group_labels_of_axis)
+    ax.set_xlabel(x_label)
+    ax.set_ylim(0, y_max)
+    if is_percentage:
+        ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+
+    ax.set_ylabel(y_label)
+    ax.set_title(title)
+    ax.spines[["top", "right"]].set_visible(False)
+    plt.tight_layout()
+
     return fig
 
 def plot_stability_scatter(stability:pd.DataFrame, x:str="plateau_score", y:str="neighbour_weight_distance", color:str="score") -> go.Figure:
