@@ -2,7 +2,7 @@ import os
 import pandas as pd
 import yfinance as yf
 
-FRED_MD_URL = "https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/monthly/2026-09-md.csv"
+FRED_MD_URL = "https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/monthly/2026-10-md.csv"
 USREC_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=USREC"
 ETF_TICKERS = ["SPY", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"]
 

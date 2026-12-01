@@ -24,8 +24,9 @@ def load_sweep_inputs(is_test_included:bool=False) -> dict:
     Every model is rolling and point in time, so the decisions on the training dates do not change. Keep False for sweeps.
     
     Outputs:
-    - Dict with "aligned_macro" and "aligned_factors" (inputs of RollingRegimePremia.backtest), "holding_returns" (realised returns of each decision)
-    and "covariance_model" (backtested RollingCovariance), the last two being the inputs of RollingRegimeSPOPlus.backtest.
+    - Dict with "aligned_macro" and "aligned_factors" (inputs of RollingRegimePremia.backtest), "aligned_returns" (calendar-month asset returns, the third input
+    of RollingRegimeFactorModel.backtest), "holding_returns" (realised returns of each decision) and "covariance_model" (backtested RollingCovariance),
+    the last two being the inputs of RollingRegimeSPOPlus.backtest.
     """
     fred = pd.read_pickle(FRED_PATH)
     tcodes = pd.read_pickle(TCODES_PATH)
@@ -44,7 +45,14 @@ def load_sweep_inputs(is_test_included:bool=False) -> dict:
     aligned_macro, aligned_factors, aligned_returns = align_to_publication(macro_panel, factors, close_returns, schedule)
     
     covariance_model = RollingCovariance(COV_WINDOW_TYPE, COV_WINDOW, COV_LEDOIT_WOLF).backtest(close_returns.dropna()) #first row of close_returns is NaN
-    return {"aligned_macro": aligned_macro, "aligned_factors": aligned_factors, "holding_returns": holding_returns, "covariance_model": covariance_model}
+    output = {
+        "aligned_macro": aligned_macro, 
+        "aligned_factors": aligned_factors, 
+        "aligned_returns": aligned_returns, 
+        "holding_returns": holding_returns, 
+        "covariance_model": covariance_model
+    }
+    return output
 
 def make_fine_axes(axes:dict[str, list], grid:pd.DataFrame, stability:pd.DataFrame) -> dict[str, list]:
     """
