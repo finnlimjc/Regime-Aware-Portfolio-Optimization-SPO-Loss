@@ -240,7 +240,7 @@ Three candidates were picked from the targeted sweep instead of a single point. 
 - **Out-of-sample**: 2024-12-01 (the first trade that closes in the test prices) to 2026-10-01 (23 decisions).
 - **OLS baseline**: the same decision (same γ, λ₁, λ₂, covariance and regime premia) on the OLS forecasts of `RollingRegimeFactorModel`. Only the map from the regime-blended premia to the forecast differs. The OLS targets excess calendar-month returns, while SPO+ trains on holding returns, so part of the gap comes from the target as well as the loss.
 
-All returns are net of `EVAL_COST`. Sharpe uses a zero risk-free rate. Turnover ignores price drift, so equal weight shows zero. Avg invested is the mean sum of the weights, and the rest is held in cash at a zero return.
+All returns are net of transaction cost at 10bps (0.1%). Sharpe uses a zero risk-free rate and any leftover cash earns zero return.
 
 **In-sample (2008-03 to 2024-11)**
 
