@@ -6,7 +6,7 @@ import cvxpy as cp
 from scipy.linalg import solve_triangular
 from scipy.sparse import block_diag
 
-from src.portfolio_optimization.mean_variance import mean_variance_weights
+from src.portfolio_optimization.mean_variance import mean_variance_weights, solve_with_fallback
 
 ALPHA = 2.0 # based on the derivation, this must be 2.0, generalization was not done for other alpha values
 
@@ -144,7 +144,7 @@ def fit_spo_plus(features:np.ndarray, realised_returns:np.ndarray, covariances:n
     oracle_term = -ALPHA * cp.sum(cp.multiply(predictions, oracle_weights)) #-2r_hat'w*
     mean_loss = (inner_max + oracle_term + constants.sum()) / n_samples
     problem = cp.Problem(cp.Minimize(mean_loss), [cp.abs(turnover_duals) <= params.turnover_cost])
-    problem.solve()
+    solve_with_fallback(problem)
     return intercepts.value, loadings.value, problem.value
 
 def fit_regime_spo_plus(premia:np.ndarray, next_probabilities:np.ndarray, realised_returns:np.ndarray, covariances:np.ndarray, previous_weights:np.ndarray, params:DecisionParams, oracle_weights:np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:

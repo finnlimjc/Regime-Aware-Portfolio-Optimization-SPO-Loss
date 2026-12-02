@@ -15,13 +15,15 @@ from regime_spo_ec2_script.configs import BACKTEST_START, COV_LEDOIT_WOLF, COV_W
 if os.name == "nt":
     os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count())) #stops loky calling wmic (missing on recent Windows) to count physical cores
 
-def load_sweep_inputs(is_test_included:bool=False) -> dict:
+def load_sweep_inputs(is_test_included:bool=False, prices_path:str=ETF_PRICES_PATH, test_prices_path:str=ETF_PRICES_TEST_PATH) -> dict:
     """
     Load and align the data every sweep permutation shares, from the files at FRED_PATH, TCODES_PATH, FAMA_FRENCH_PATH and ETF_PRICES_PATH (run from the repo root).
     
     Inputs:
-    - is_test_included: whether the out-of-sample prices at ETF_PRICES_TEST_PATH are appended after the training prices, to evaluate chosen candidates.
+    - is_test_included: whether the out-of-sample prices at test_prices_path are appended after the training prices, to evaluate chosen candidates.
     Every model is rolling and point in time, so the decisions on the training dates do not change. Keep False for sweeps.
+    - prices_path: training prices of the assets, ETF_PRICES_PATH by default. Use ASSET_PRICES_PATH for the 20 single stocks.
+    - test_prices_path: out-of-sample prices of the same assets, ETF_PRICES_TEST_PATH by default. Use ASSET_PRICES_TEST_PATH for the 20 single stocks.
     
     Outputs:
     - Dict with "aligned_macro" and "aligned_factors" (inputs of RollingRegimePremia.backtest), "aligned_returns" (calendar-month asset returns, the third input
@@ -34,9 +36,9 @@ def load_sweep_inputs(is_test_included:bool=False) -> dict:
     macro_panel.index = pd.DatetimeIndex(macro_panel.index + pd.offsets.MonthEnd(0), name="observation_date")
     
     factors = load_fama_french(FAMA_FRENCH_PATH)
-    daily = pd.read_csv(ETF_PRICES_PATH, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
+    daily = pd.read_csv(prices_path, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
     if is_test_included:
-        test_daily = pd.read_csv(ETF_PRICES_TEST_PATH, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
+        test_daily = pd.read_csv(test_prices_path, header=[0, 1], index_col=0, skiprows=[2], parse_dates=True)
         daily = pd.concat([daily, test_daily])
     
     schedule = release_schedule(macro_panel.index, RELEASE_LAG)

@@ -63,6 +63,8 @@ TCODES_PATH = "data/processed/fred_md_tcodes.pkl"
 FAMA_FRENCH_PATH = "data/processed/fama_french_five_factor.csv"
 ETF_PRICES_PATH = "data/raw/etf_prices_train.csv"
 ETF_PRICES_TEST_PATH = "data/raw/etf_prices_test.csv" # out-of-sample prices, only used to evaluate the chosen candidates, never in a sweep
+ASSET_PRICES_PATH = "data/raw/asset_prices_train.csv" # the 20 single stocks, used only to evaluate the candidates chosen on the ETFs
+ASSET_PRICES_TEST_PATH = "data/raw/asset_prices_test.csv"
 
 PREMIA_KWARGS = dict(
     factor_names=FACTORS,

@@ -2,6 +2,26 @@ import numpy as np
 import pandas as pd
 import cvxpy as cp
 
+PRIMARY_SOLVER = cp.OSQP
+FALLBACK_SOLVER = cp.CLARABEL
+
+def solve_with_fallback(problem:cp.Problem) -> None:
+    """
+    Solve with PRIMARY_SOLVER, and again with FALLBACK_SOLVER when it raises or does not return an optimal status. Raises if the fallback does not reach an optimal status either.
+    OSQP can report an unbounded or infeasible status on a well-posed problem when it is badly scaled (seen in the SPO+ fit on 20 assets), and its variables are then None.
+    """
+    try:
+        problem.solve(solver=PRIMARY_SOLVER)
+    except cp.error.SolverError:
+        pass #the fallback below decides whether the problem can be solved
+    
+    if problem.status == cp.OPTIMAL:
+        return
+    
+    problem.solve(solver=FALLBACK_SOLVER)
+    if problem.status != cp.OPTIMAL:
+        raise ValueError(f"{PRIMARY_SOLVER} and {FALLBACK_SOLVER} did not solve the problem, final status: {problem.status}")
+
 def _normalise_long_only(weights:np.ndarray) -> np.ndarray:
     """Clip solver noise below zero and rescale to sum to 1."""
     clipped = np.clip(weights, 0.0, None) #QP solvers can return values marginally below the bound
@@ -23,7 +43,7 @@ def min_variance_weights(covariance:np.ndarray) -> np.ndarray:
     weights = cp.Variable(covariance.shape[0])
     variance = cp.quad_form(weights, covariance, assume_PSD=True)
     problem = cp.Problem(cp.Minimize(variance), [cp.sum(weights) == 1.0, weights >= 0.0])
-    problem.solve()
+    solve_with_fallback(problem)
     return _normalise_long_only(weights.value)
 
 def max_sharpe_weights(expected_returns:np.ndarray, covariance:np.ndarray) -> np.ndarray:
@@ -46,7 +66,7 @@ def max_sharpe_weights(expected_returns:np.ndarray, covariance:np.ndarray) -> np
     scaled_weights = cp.Variable(len(expected_returns))
     variance = cp.quad_form(scaled_weights, covariance, assume_PSD=True)
     problem = cp.Problem(cp.Minimize(variance), [expected_returns @ scaled_weights == 1.0, scaled_weights >= 0.0])
-    problem.solve()
+    solve_with_fallback(problem)
     return _normalise_long_only(scaled_weights.value)
 
 def mean_variance_weights(expected_returns:np.ndarray, covariance:np.ndarray, risk_aversion:float, weight_penalty:float=0.0, turnover_penalty:float=0.0, min_weight:float=0.0, max_total_weight:float=1.0, previous_weights:np.ndarray|None=None) -> np.ndarray:
@@ -81,7 +101,7 @@ def mean_variance_weights(expected_returns:np.ndarray, covariance:np.ndarray, ri
         utility = utility - turnover_penalty*cp.norm1(weights - previous_weights)
     
     problem = cp.Problem(cp.Maximize(utility), [cp.sum(weights) <= max_total_weight, weights >= min_weight])
-    problem.solve()
+    solve_with_fallback(problem)
     return _clip_to_bounds(weights.value, min_weight, max_total_weight)
 
 def rolling_mean_variance_weights(expected_returns:pd.DataFrame, covariances:np.ndarray, risk_aversion:float, weight_penalty:float=0.0, turnover_penalty:float=0.0, min_weight:float=0.0, max_total_weight:float=1.0) -> pd.DataFrame:
