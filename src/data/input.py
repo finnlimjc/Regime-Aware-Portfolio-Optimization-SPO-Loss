@@ -69,3 +69,27 @@ def download_etf_prices(save_path:str=None, tickers:list=ETF_TICKERS, start:str=
         daily.to_csv(save_path)
     
     return daily
+
+def split_train_test(daily:pd.DataFrame, test_start:str, train_path:str=None, test_path:str=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Split one download into training and test prices and save each in the format of download_etf_prices.
+    
+    Inputs:
+    - daily: daily frame from download_etf_prices, covering both periods.
+    - test_start: first date of the test period (YYYY-MM-DD), e.g. '2025-01-01'. Earlier rows are training rows.
+    - train_path: destination CSV path of the training prices.
+    - test_path: destination CSV path of the test prices.
+    
+    Outputs:
+    - train: rows dated before test_start.
+    - test: rows dated on or after test_start.
+    """
+    is_test = daily.index >= test_start
+    train = daily.loc[~is_test]
+    test = daily.loc[is_test]
+    for frame, save_path in ((train, train_path), (test, test_path)):
+        if save_path:
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            frame.to_csv(save_path)
+    
+    return train, test
