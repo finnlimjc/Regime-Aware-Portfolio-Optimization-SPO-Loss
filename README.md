@@ -203,7 +203,13 @@ The dual variables are:
 The forecast is the regression $`\hat r_i = b_0 + B x_i`$, i.e. $`\hat c_i = -(b_0 + B x_i)`$, where $`x_i`$ are the features of sample $`i`$. Substituting the dual into the mean loss over the $`n`$ closed trades of the window gives one convex quadratic program, solved jointly over the regression and the dual variables of every sample:
 
 ```math
-\min_{b_0,\, B,\;\, \phi_{1,i},\, \phi_{2,i} \ge 0,\;\, \lvert u_i \rvert \le \lambda_2} \; \frac1n \sum_{i=1}^{n} \left[ \tfrac12 \left\lVert L_i^{-1} \left( y_i + \phi_{1,i} - \phi_{2,i} \mathbf 1 \right) \right\rVert^2 + \phi_{2,i} + u_i^\top w_{0,i} + 2 \hat c_i^\top w_i^{\ast} + g_i(w_i^{\ast}) - c_i^\top w_i^{\ast} \right],
+\min_{b_0,\, B,\;\, \phi_{1,i},\, \phi_{2,i} \ge 0,\;\, \lvert u_i \rvert \le \lambda_2} \; \frac{1}{n} \sum_{i=1}^{n} \ell_i,
+```
+
+where the loss of sample $`i`$ is
+
+```math
+\ell_i = \tfrac{1}{2} \left\lVert L_i^{-1} \left( y_i + \phi_{1,i} - \phi_{2,i} \mathbf 1 \right) \right\rVert^2 + \phi_{2,i} + u_i^\top w_{0,i} + 2 \hat c_i^\top w_i^{\ast} + g_i(w_i^{\ast}) - c_i^\top w_i^{\ast},
 ```
 
 ```math
