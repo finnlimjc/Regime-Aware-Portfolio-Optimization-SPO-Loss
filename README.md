@@ -160,43 +160,57 @@ A trade is a training sample once it has closed before the decision fills, `exit
 
 ### 5.1 Decision
 
-With costs $c = -r$ (negative holding returns), forecast costs $\hat c = -\hat r$ and the weights held before the decision $w_0$, the decision on any cost vector is
+With costs $`c = -r`$ (negative holding returns), forecast costs $`\hat c = -\hat r`$ and the weights held before the decision $`w_0`$, the decision on any cost vector is
 
-$$w^*(c) = \arg\min_{w \in S}\; c^\top w + g(w), \qquad S = \lbrace w \ge 0,\; \mathbf 1^\top w \le 1 \rbrace,$$
+```math
+w^*(c) = \arg\min_{w \in S}\; c^\top w + g(w), \qquad S = \lbrace w \ge 0,\; \mathbf 1^\top w \le 1 \rbrace,
+```
 
-$$g(w) = \tfrac{\gamma}{2}\, w^\top \Sigma w + \lambda_1 \lVert w \rVert^2 + \lambda_2 \lVert w - w_0 \rVert_1 = \tfrac12\, w^\top Q w + \lambda_2 \lVert w - w_0 \rVert_1, \qquad Q = \gamma \Sigma + 2 \lambda_1 I,$$
+```math
+g(w) = \tfrac{\gamma}{2}\, w^\top \Sigma w + \lambda_1 \lVert w \rVert^2 + \lambda_2 \lVert w - w_0 \rVert_1 = \tfrac12\, w^\top Q w + \lambda_2 \lVert w - w_0 \rVert_1, \qquad Q = \gamma \Sigma + 2 \lambda_1 I,
+```
 
-where $\gamma$ is `risk_aversion`, $\lambda_1$ is `weight_penalty` and $\lambda_2$ is `turnover_cost`. Any weight left over is held in cash at a zero return.
+where $`\gamma`$ is `risk_aversion`, $`\lambda_1`$ is `weight_penalty` and $`\lambda_2`$ is `turnover_cost`. Any weight left over is held in cash at a zero return.
 
 ### 5.2 SPO+ loss
 
-With $a = c - 2\hat c$, the SPO+ loss of a forecast is
+With $`a = c - 2\hat c`$, the SPO+ loss of a forecast is
 
-$$\ell_{\text{SPO+}}(\hat c, c) = \max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace + 2 \hat c^\top w^* + g(w^*) - c^\top w^*, \qquad w^* = w^*(c).$$
+```math
+\ell_{\text{SPO+}}(\hat c, c) = \max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace + 2 \hat c^\top w^* + g(w^*) - c^\top w^*, \qquad w^* = w^*(c).
+```
 
-The oracle decision $w^*$ uses the realised costs only, so it does not depend on the forecast and is computed once per sample.
+The oracle decision $`w^*`$ uses the realised costs only, so it does not depend on the forecast and is computed once per sample.
 
-The inner max is itself an optimisation over $w$. Replacing it with its Lagrange dual gives a minimisation:
+The inner max is itself an optimisation over $`w`$. Replacing it with its Lagrange dual gives a minimisation:
 
-$$\max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace = \min_{\phi_1 \ge 0,\; \phi_2 \ge 0,\; \lvert u \rvert \le \lambda_2} \; \tfrac12 \left\lVert L^{-1} \left( y + \phi_1 - \phi_2 \mathbf 1 \right) \right\rVert^2 + \phi_2 + u^\top w_0,$$
+```math
+\max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace = \min_{\phi_1 \ge 0,\; \phi_2 \ge 0,\; \lvert u \rvert \le \lambda_2} \; \tfrac12 \left\lVert L^{-1} \left( y + \phi_1 - \phi_2 \mathbf 1 \right) \right\rVert^2 + \phi_2 + u^\top w_0,
+```
 
-$$y = a - u, \qquad Q = L L^\top, \qquad Q^{-1} = L^{-\top} L^{-1}.$$
+```math
+y = a - u, \qquad Q = L L^\top, \qquad Q^{-1} = L^{-\top} L^{-1}.
+```
 
 The dual variables are:
 
-- $\phi_1$ (vector) belongs to $w \ge 0$.
-- $\phi_2$ (scalar) belongs to $\mathbf 1^\top w \le 1$.
-- $u$ belongs to the turnover term, with $\lvert u \rvert \le \lambda_2$ elementwise.
+- $`\phi_1`$ (vector) belongs to $`w \ge 0`$.
+- $`\phi_2`$ (scalar) belongs to $`\mathbf 1^\top w \le 1`$.
+- $`u`$ belongs to the turnover term, with $`\lvert u \rvert \le \lambda_2`$ elementwise.
 
 ### 5.3 Training problem
 
-The forecast is the regression $\hat r_i = b_0 + B x_i$, i.e. $\hat c_i = -(b_0 + B x_i)$, where $x_i$ are the features of sample $i$. Substituting the dual into the mean loss over the $n$ closed trades of the window gives one convex quadratic program, solved jointly over the regression and the dual variables of every sample:
+The forecast is the regression $`\hat r_i = b_0 + B x_i`$, i.e. $`\hat c_i = -(b_0 + B x_i)`$, where $`x_i`$ are the features of sample $`i`$. Substituting the dual into the mean loss over the $`n`$ closed trades of the window gives one convex quadratic program, solved jointly over the regression and the dual variables of every sample:
 
-$$\min_{b_0,\, B,\;\, \phi_{1,i},\, \phi_{2,i} \ge 0,\;\, \lvert u_i \rvert \le \lambda_2} \; \frac1n \sum_{i=1}^{n} \left[ \tfrac12 \left\lVert L_i^{-1} \left( y_i + \phi_{1,i} - \phi_{2,i} \mathbf 1 \right) \right\rVert^2 + \phi_{2,i} + u_i^\top w_{0,i} + 2 \hat c_i^\top w_i^* + g_i(w_i^*) - c_i^\top w_i^* \right],$$
+```math
+\min_{b_0,\, B,\;\, \phi_{1,i},\, \phi_{2,i} \ge 0,\;\, \lvert u_i \rvert \le \lambda_2} \; \frac1n \sum_{i=1}^{n} \left[ \tfrac12 \left\lVert L_i^{-1} \left( y_i + \phi_{1,i} - \phi_{2,i} \mathbf 1 \right) \right\rVert^2 + \phi_{2,i} + u_i^\top w_{0,i} + 2 \hat c_i^\top w_i^* + g_i(w_i^*) - c_i^\top w_i^* \right],
+```
 
-$$y_i = c_i - 2 \hat c_i - u_i.$$
+```math
+y_i = c_i - 2 \hat c_i - u_i.
+```
 
-Each sample has its own covariance $\Sigma_i$ (hence $L_i$), its own previous weights $w_{0,i}$ and its own oracle decision $w_i^*$. The last two terms, $g_i(w_i^*) - c_i^\top w_i^*$, do not depend on $(b_0, B)$, so they only shift the reported loss. This is `fit_spo_plus`. `fit_regime_spo_plus` uses the regime-blended premia $x_i = \sum_k P_k\, E_i[f \mid k]$ as the features.
+Each sample has its own covariance $`\Sigma_i`$ (hence $`L_i`$), its own previous weights $`w_{0,i}`$ and its own oracle decision $`w_i^*`$. The last two terms, $`g_i(w_i^*) - c_i^\top w_i^*`$, do not depend on $`(b_0, B)`$, so they only shift the reported loss. This is `fit_spo_plus`. `fit_regime_spo_plus` uses the regime-blended premia $`x_i = \sum_k P_k\, E_i[f \mid k]`$ as the features.
 
 ## 6. Parameter Sweeps
 
