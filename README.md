@@ -15,7 +15,7 @@ The pipeline has seven stages:
     - Regime ids are carried across refits by matching labels on overlapping months. Each new cluster takes the id of the previous window's regime it shares the most months with, using a one-to-one assignment that maximises the overlap. Regime 0 is the smaller L2 cluster of each window, so it is recomputed every window rather than being a fixed cluster. Transition matrices propagate the latest regime probabilities `steps=2` months ahead, to the month the portfolio is held.
 3. **Regime-weighted expected returns**: On the same window, each ETF's excess return (return minus the Fama-French risk-free rate) is regressed on the same month's Fama-French five factors, and regime labels are paired with the factor month they measure. Each regime's mean factor return is computed as a simple mean, or exponentially weighted with `premia_span` or `premia_halflife`. Weighting these by the holding-month regime probabilities gives each ETF's regime-weighted expected excess return over the holding month. The risk-free rate is subtracted because the factors are themselves excess returns (the market factor is Mkt − RF). The betas are therefore the standard Fama-French loadings, and the forecast is an expected excess return. Cash still earns zero in the decision. Only the regime probabilities are projected forward: **the betas and premia are historical estimates, assumed to hold until the end of the holding month**.
 4. **Portfolio optimization**: Turns the expected returns and a trailing covariance into long-only weights with cvxpy, using min-variance, max-Sharpe or mean-variance utility. The covariance is a 48-month expanding Ledoit-Wolf estimate. Each decision uses the data published by a month-end close and is filled at the next month-start open.
-5. **SPO+ training**: Replaces the OLS map from factor premia to expected returns, `r_hat = b_0 + B x`, with one trained on the SPO+ loss of the mean-variance decision it leads to. The decision maximises `r_hat'w - (γ / 2) w'Σw - λ₁ ||w||² - λ₂ ||w - w_prev||₁` over long-only weights with `1'w <= 1`. The SPO+ fit is a single convex problem in cvxpy, solved through the Lagrange dual of the decision (Section 5). The features are the regime-blended premia of stage 3, and each sample uses the premia and regime probabilities of its own window. `b_0` and `B` are refitted at each decision on an expanding window of at least 48 closed trades.
+5. **SPO+ training**: Replaces the OLS map from factor premia to expected returns with one trained on the SPO+ loss of the mean-variance decision it leads to. The forecast is still an intercept plus a linear map of the premia, but its coefficients are chosen for the quality of the resulting portfolio. The decision maximises the forecast return of the weights, minus a variance penalty scaled by γ, a squared-weight penalty scaled by λ₁ and a turnover penalty scaled by λ₂ on the change from the previous weights. The weights are long-only and sum to at most 1, with the rest held in cash. The SPO+ fit is a single convex problem in cvxpy, solved through the Lagrange dual of the decision (Section 5). The features are the regime-blended premia of stage 3, and each sample uses the premia and regime probabilities of its own window. The intercept and the map are refitted at each decision on an expanding window of at least 48 closed trades.
 6. **Parameter sweeps**: Backtest every permutation of the premia weighting, `include_alpha`, γ, λ₁ and λ₂ on the training prices only. Permutations are scored on Sharpe net of a 10 bp trading cost, and on how stable that Sharpe is across neighbouring permutations (Section 6).
 7. **Candidate evaluation**: Backtest the three chosen candidates on the training and test prices together, and compare them with the same decision run on the OLS forecasts of stage 3 and with an equal-weight portfolio (Section 7).
 
@@ -162,7 +162,7 @@ A trade is a training sample once it has closed before the decision fills, `exit
 
 With costs $c = -r$ (negative holding returns), forecast costs $\hat c = -\hat r$ and the weights held before the decision $w_0$, the decision on any cost vector is
 
-$$w^*(c) = \arg\min_{w \in S}\; c^\top w + g(w), \qquad S = \{w \ge 0,\; \mathbf 1^\top w \le 1\},$$
+$$w^*(c) = \arg\min_{w \in S}\; c^\top w + g(w), \qquad S = \lbrace w \ge 0,\; \mathbf 1^\top w \le 1 \rbrace,$$
 
 $$g(w) = \tfrac{\gamma}{2}\, w^\top \Sigma w + \lambda_1 \lVert w \rVert^2 + \lambda_2 \lVert w - w_0 \rVert_1 = \tfrac12\, w^\top Q w + \lambda_2 \lVert w - w_0 \rVert_1, \qquad Q = \gamma \Sigma + 2 \lambda_1 I,$$
 
@@ -172,13 +172,13 @@ where $\gamma$ is `risk_aversion`, $\lambda_1$ is `weight_penalty` and $\lambda_
 
 With $a = c - 2\hat c$, the SPO+ loss of a forecast is
 
-$$\ell_{\text{SPO+}}(\hat c, c) = \max_{w \in S} \left\{ a^\top w - g(w) \right\} + 2 \hat c^\top w^* + g(w^*) - c^\top w^*, \qquad w^* = w^*(c).$$
+$$\ell_{\text{SPO+}}(\hat c, c) = \max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace + 2 \hat c^\top w^* + g(w^*) - c^\top w^*, \qquad w^* = w^*(c).$$
 
 The oracle decision $w^*$ uses the realised costs only, so it does not depend on the forecast and is computed once per sample.
 
 The inner max is itself an optimisation over $w$. Replacing it with its Lagrange dual gives a minimisation:
 
-$$\max_{w \in S} \left\{ a^\top w - g(w) \right\} = \min_{\phi_1 \ge 0,\; \phi_2 \ge 0,\; \lvert u \rvert \le \lambda_2} \; \tfrac12 \left\lVert L^{-1} \left( y + \phi_1 - \phi_2 \mathbf 1 \right) \right\rVert^2 + \phi_2 + u^\top w_0,$$
+$$\max_{w \in S} \left\lbrace a^\top w - g(w) \right\rbrace = \min_{\phi_1 \ge 0,\; \phi_2 \ge 0,\; \lvert u \rvert \le \lambda_2} \; \tfrac12 \left\lVert L^{-1} \left( y + \phi_1 - \phi_2 \mathbf 1 \right) \right\rVert^2 + \phi_2 + u^\top w_0,$$
 
 $$y = a - u, \qquad Q = L L^\top, \qquad Q^{-1} = L^{-\top} L^{-1}.$$
 
