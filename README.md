@@ -113,7 +113,7 @@ After transformation, `complete_rows` trims the panel to start at the first mont
 
 - **Source**: Yahoo Finance via `yfinance`. The download uses `auto_adjust=True`, so prices are adjusted for dividends and splits.
 - **Tickers**: SPY, XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY. Notebook 01 also downloads 20 single stocks and SHV (a short-term Treasury ETF), which are not yet part of the results.
-- **Train and test split**: Each universe is downloaded once, from 2000-01-01 to 2026-11-30, and `split_train_test` writes the rows before 2025-01-01 to the training file and the rest to the test file.
+- **Train and test split**: Each universe is downloaded once, from 2000-01-01 to 2026-12-01, and `split_train_test` writes the rows before 2025-01-01 to the training file and the rest to the test file.
 - **Raw files**: `(field, ticker)` MultiIndex columns. Read one back with:
 
 ```python
@@ -257,7 +257,7 @@ Three candidates were picked from the targeted sweep instead of a single point. 
 [notebooks/07_candidate_backtests.ipynb](notebooks/07_candidate_backtests.ipynb) backtests each candidate once on the training and test prices together. Each decision is still trained only on trades that closed before it.
 
 - **In-sample**: the sweep's scoring period, 2008-03-01 to 2024-11-01 (201 decisions).
-- **Out-of-sample**: 2024-12-01 (the first trade that closes in the test prices) to 2026-10-01 (23 decisions).
+- **Out-of-sample**: 2024-12-01 (the first trade that closes in the test prices) to 2026-11-01 (24 decisions). The last trade closes at the 1 Dec 2026 open.
 - **OLS baseline**: the same decision (same γ, λ₁, λ₂, covariance and regime premia) on the OLS forecasts of `RollingRegimeFactorModel`. Only the map from the regime-blended premia to the forecast differs. The OLS targets excess calendar-month returns, while SPO+ trains on holding returns, so part of the gap comes from the target as well as the loss.
 
 All returns are net of transaction cost at 10bps (0.1%). Sharpe uses a zero risk-free rate and any leftover cash earns zero return.
@@ -274,14 +274,14 @@ All returns are net of transaction cost at 10bps (0.1%). Sharpe uses a zero risk
 | OLS: Steadiest Span | 5.0% | 20.8% | 0.342 | −52.5% | 1.1% | 97.2% |
 | Equal Weight | 10.9% | 16.5% | 0.713 | −46.9% | 0.0% | 100.0% |
 
-**Out-of-sample (2024-12 to 2026-10)**
+**Out-of-sample (2024-12 to 2026-11)**
 
 | Strategy | Annual return | Annual volatility | Sharpe | Max drawdown | Avg monthly turnover | Avg invested |
 |---|---|---|---|---|---|---|
-| SPO+: Highest Sharpe | **26.2%** | 24.1% | 1.084 | −10.1% | 0.9% | 100.0% |
-| OLS: Highest Sharpe | 15.4% | 10.0% | **1.483** | −6.2% | 0.1% | 99.0% |
-| SPO+: Interior Simple Mean | 16.1% | 18.7% | 0.889 | −8.9% | 5.4% | 100.0% |
-| OLS: Interior Simple Mean | 12.2% | 10.3% | 1.171 | −5.1% | 0.0% | 100.0% |
-| SPO+: Steadiest Span | 19.4% | 22.3% | 0.902 | −10.2% | 6.8% | 100.0% |
-| OLS: Steadiest Span | 21.9% | 17.0% | 1.254 | −6.9% | 0.0% | 100.0% |
-| Equal Weight | 13.1% | 10.0% | 1.285 | −5.4% | 0.0% | 100.0% |
+| SPO+: Highest Sharpe | **19.3%** | 24.9% | 0.830 | −15.5% | 0.9% | 100.0% |
+| OLS: Highest Sharpe | 12.8% | 10.3% | **1.227** | −6.2% | 0.1% | 99.1% |
+| SPO+: Interior Simple Mean | 11.5% | 19.1% | 0.661 | −9.9% | 5.1% | 100.0% |
+| OLS: Interior Simple Mean | 10.8% | 10.3% | 1.050 | −5.1% | 0.0% | 100.0% |
+| SPO+: Steadiest Span | 14.0% | 22.7% | 0.685 | −12.0% | 6.5% | 100.0% |
+| OLS: Steadiest Span | 17.0% | 17.5% | 0.981 | −8.5% | 0.0% | 100.0% |
+| Equal Weight | 11.4% | 10.0% | 1.129 | −5.4% | 0.0% | 100.0% |
